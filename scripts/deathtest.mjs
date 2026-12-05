@@ -1,0 +1,36 @@
+import puppeteer from 'puppeteer-core';
+const browser = await puppeteer.connect({ browserURL: 'http://127.0.0.1:9335', defaultViewport: null, protocolTimeout: 240000 });
+const page = (await browser.pages())[0] || await browser.newPage();
+page.on('pageerror', (e) => console.log('P:', e.message.slice(0, 250)));
+await page.setViewport({ width: 800, height: 500 });
+await page.goto('http://localhost:4173/', { waitUntil: 'load', timeout: 45000 });
+await page.evaluate(() => localStorage.setItem('wo_help','1'));
+await new Promise((r) => setTimeout(r, 1400));
+await page.evaluate(() => document.querySelector('#btnStart')?.click());
+await new Promise((r) => setTimeout(r, 2000));
+await page.evaluate(() => document.querySelector('.modal__close')?.click());
+await page.evaluate(() => {
+  window.game.launchBattle(window.game.state.battles[0], false);
+  window.game.battleScene.showFpChoice();
+});
+await new Promise((r) => setTimeout(r, 1800));
+await page.evaluate(() => document.querySelector('.bat-choose [data-side="A"]')?.click());
+await new Promise((r) => setTimeout(r, 3000));
+await page.evaluate(() => { const p = window.game.battleScene.player; p.hp = 1; p.damageFlash = 0; });
+// take damage
+await page.evaluate(() => { const p = window.game.battleScene.player; p.takeDamage(40, 0.5); });
+await new Promise((r) => setTimeout(r, 1200));
+console.log('dead?', await page.evaluate(() => ({ dead: window.game.battleScene.player.dead, overlay: !!document.querySelector('.fp-dead') })));
+await page.screenshot({ path: 'shots/d1-dead.png' });
+await page.evaluate(() => document.querySelector('[data-dead="respawn"]')?.click());
+await new Promise((r) => setTimeout(r, 2500));
+console.log('respawned', await page.evaluate(() => ({ dead: window.game.battleScene.player.dead, hp: window.game.battleScene.player.hp, overlay: !!document.querySelector('.fp-dead') })));
+await page.evaluate(() => document.querySelector('[data-dead="observer"]')?.click());
+await new Promise((r) => setTimeout(r, 1500));
+await page.evaluate(() => { const p = window.game.battleScene.player; if (p) { p.hp = 1; p.takeDamage(50, 0); } });
+await new Promise((r) => setTimeout(r, 1500));
+await page.evaluate(() => document.querySelector('[data-dead="observer"]')?.click());
+await new Promise((r) => setTimeout(r, 2000));
+console.log('observer', await page.evaluate(() => ({ mode: window.game.battleScene.mode, fp: !!window.game.battleScene.player, dead: !!document.querySelector('.fp-dead') })));
+await browser.disconnect();
+process.exit(0);
