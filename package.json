@@ -8,7 +8,9 @@
     "dev": "vite",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "preview": "vite preview --host 0.0.0.0"
+    "preview": "vite preview --host 0.0.0.0",
+    "package": "node packaging/make_package.mjs",
+    "release": "node packaging/make_package.mjs && gh release create v$npm_package_version release/* --title \"WAR OBSERVE v$npm_package_version\" --notes-file RELEASE_NOTES.md"
   },
   "dependencies": {
     "country-flag-icons": "^1.5.21",
