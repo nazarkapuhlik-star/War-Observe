@@ -42,7 +42,21 @@
 | В FP: артиллерия | `F` |
 | Выход | `Esc` / «К карте» |
 
-## Запуск
+## Установка и запуск
+
+### Готовые установщики (GitHub Releases)
+
+| Платформа | Файл | Установка |
+| --- | --- | --- |
+| Linux | `war-observe-<v>-linux-x64` | `chmod +x` и запустить — игра встроена |
+| Debian/Ubuntu | `war_observe_<v>_amd64.deb` | `sudo dpkg -i …` → ярлык в меню |
+| Windows | `war-observe-<v>-windows.zip` | `install-windows.bat` → ярлык в «Пуске» |
+| Любая ОС | `war-observe-<v>-web.zip` | `start.sh` / `start-windows.bat` |
+
+Игра работает офлайн. Нужен браузер с WebGL 2 и `python3` (или Node.js)
+для локального мини-сервера — подробности в [RELEASE_NOTES.md](RELEASE_NOTES.md).
+
+### Из исходников
 
 ```bash
 npm install
@@ -50,6 +64,8 @@ npm run dev        # http://localhost:5173
 npm run build      # production-сборка в dist/
 npm run preview    # предпросмотр сборки
 npm run typecheck  # tsc --noEmit
+npm run package    # установщики в release/
+npm run release    # package + GitHub Release
 ```
 
 Для 3D-сцены нужен WebGL 2. Без него приложение работает как стратегическая
@@ -73,6 +89,8 @@ src/
     scene.ts         3D-сцена: камеры, эффекты, HUD боя, итоги
   fp/
     player.ts        солдат от первого лица
+packaging/           сборка установщиков (launcher.c, make_package.mjs)
 scripts/             проверки (simcheck, armycheck, скриншоты, e2e)
 shots/               скриншоты: карта, фронт, 3D-бой, режим солдата
+RELEASE_NOTES.md     описание релиза и инструкции по установке
 ```

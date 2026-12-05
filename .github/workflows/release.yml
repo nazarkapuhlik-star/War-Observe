@@ -1,0 +1,93 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Версия для релиза (например 1.0.0)'
+        required: true
+        default: '1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build & publish installers
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build web bundle
+        run: npm run build
+
+      - name: Build installers
+        run: |
+          VERSION="${{ inputs.version }}"
+          if [ -z "$VERSION" ]; then VERSION="${GITHUB_REF_NAME#v}"; fi
+          echo "Building version $VERSION"
+          node packaging/make_package.mjs --version "$VERSION"
+          ls -la release
+          cat release/checksums.txt
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: war-observe-installers
+          path: release/*
+          if-no-files-found: error
+
+      - name: Smoke test installers
+        run: |
+          set -e
+          VERSION="${{ inputs.version }}"
+          if [ -z "$VERSION" ]; then VERSION="${GITHUB_REF_NAME#v}"; fi
+          echo "== zip integrity =="
+          unzip -t "release/war-observe-$VERSION-web.zip"
+          unzip -t "release/war-observe-$VERSION-windows.zip"
+          echo "== deb integrity =="
+          dpkg-deb --info "release/war_observe_${VERSION}_amd64.deb"
+          dpkg-deb --contents "release/war_observe_${VERSION}_amd64.deb" | head -20
+          echo "== linux launcher starts and serves the game =="
+          chmod +x "release/war-observe-$VERSION-linux-x64"
+          BROWSER=true "./release/war-observe-$VERSION-linux-x64" > /tmp/launcher.log 2>&1 &
+          sleep 4
+          cat /tmp/launcher.log
+          PORT=$(grep -o '127\.0\.0\.1:[0-9]*' /tmp/launcher.log | head -1 | cut -d: -f2)
+          test -n "$PORT"
+          curl -fsS "http://127.0.0.1:$PORT/index.html" | grep -q 'WAR OBSERVE'
+          ASSET=$(curl -fsS "http://127.0.0.1:$PORT/index.html" | grep -o 'assets/[^"]*\.js' | head -1)
+          curl -fsS -o /dev/null "http://127.0.0.1:$PORT/$ASSET"
+          echo "launcher OK on port $PORT"
+
+      - name: Create / update release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="${{ inputs.version }}"
+          if [ -z "$VERSION" ]; then VERSION="${GITHUB_REF_NAME#v}"; fi
+          TAG="v$VERSION"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/* --clobber
+          else
+            gh release create "$TAG" release/* \
+              --title "WAR OBSERVE $TAG — Операция «МЕРИДИАН»" \
+              --notes-file RELEASE_NOTES.md
+          fi
