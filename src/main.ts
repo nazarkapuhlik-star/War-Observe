@@ -98,7 +98,7 @@ class Game {
             <button class="tbtn" data-speed="2" title="×2">2</button>
             <button class="tbtn" data-speed="4" title="×4">4</button>
           </div>
-          <button class="tbtn tbtn--scenario" id="btnScenario" title="Сценарий и сеттинг">${icon('flag', 14)} <span id="hudScenario">${s.scenarioName.toUpperCase()}</span> · <span id="hudScenarioYear">${s.scenarioYear}</span></button>
+          <button class="tbtn tbtn--scenario" id="btnScenario" title="Сценарий и сеттинг">${icon('flag', 14)} <span id="hudScenario">${s.scenarioName.toUpperCase()}</span> · <span id="hudScenarioYear">${s.scenarioYear}</span> <i class="chip-mode ${s.peaceful ? 'is-peace' : 'is-war'}" id="chipMode">${s.peaceful ? 'МИР' : 'ВОЙНА'}</i></button>
           <button class="tbtn tbtn--wide" id="btnNewGame" title="Новая война">${icon('flag', 14)} Новый сценарий</button>
         </div>
       </div>
@@ -841,6 +841,11 @@ class Game {
     setText($('#hudDate'), fmtDate(s.hours, s.startDate ?? '2026-05-14'));
     setText($('#hudScenario'), s.scenarioName.toUpperCase());
     setText($('#hudScenarioTop'), s.scenarioName.toUpperCase());
+    const chipMode = $('#chipMode');
+    if (chipMode) {
+      chipMode.textContent = s.peaceful ? 'МИР' : 'ВОЙНА';
+      chipMode.className = 'chip-mode ' + (s.peaceful ? 'is-peace' : 'is-war');
+    }
     const modeEl = $('#hudMode');
     if (modeEl) {
       modeEl.textContent = s.peaceful ? 'МИР' : 'ВОЙНА';
