@@ -114,6 +114,6 @@ jobs:
             gh release edit "$TAG" --title "WAR OBSERVE $TAG" --notes-file RELEASE_NOTES.md
           else
             gh release create "$TAG" release/* \
-              --title "WAR OBSERVE $TAG — Операция «МЕРИДИАН»" \
+              --title "WAR OBSERVE $TAG" \
               --notes-file RELEASE_NOTES.md
           fi
