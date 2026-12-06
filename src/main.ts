@@ -1,8 +1,9 @@
 import './styles.css';
 import {
-  GameState, Front, Battle, createInitialState, simStep, pushNews,
+  GameState, Front, Battle, createInitialState, simStep, pushNews, startWar,
   FACTION_BLUE, FACTION_RED, FRONT_DEFS, sideColor, BattleResult, Side,
 } from './data/game';
+import { SCENARIOS, Scenario, ERA_LABEL, Era, allScenarios, saveCustomScenario, deleteCustomScenario, loadCustomScenarios } from './data/scenarios';
 import { COUNTRY_BY_CODE, country } from './data/world';
 import { StrategyMap } from './strategy';
 import { BattleScene } from './battle/scene';
@@ -65,7 +66,7 @@ class Game {
           <div class="brand-logo">${icon('globe', 26)}</div>
           <div class="brand-text">
             <div class="brand-title">WAR<span>OBSERVE</span></div>
-            <div class="brand-sub">ГЛОБАЛЬНАЯ СИСТЕМА НАБЛЮДЕНИЯ · ОПЕРАЦИЯ «МЕРИДИАН»</div>
+            <div class="brand-sub">ГЛОБАЛЬНАЯ СИСТЕМА НАБЛЮДЕНИЯ · <span id="hudMode" class="brand-mode">МИР</span> · <span id="hudScenarioTop">${s.scenarioName.toUpperCase()}</span></div>
           </div>
         </div>
         <div class="top-stat top-stat--clock">
@@ -97,6 +98,7 @@ class Game {
             <button class="tbtn" data-speed="2" title="×2">2</button>
             <button class="tbtn" data-speed="4" title="×4">4</button>
           </div>
+          <button class="tbtn tbtn--scenario" id="btnScenario" title="Сценарий и сеттинг">${icon('flag', 14)} <span id="hudScenario">${s.scenarioName.toUpperCase()}</span> · <span id="hudScenarioYear">${s.scenarioYear}</span></button>
           <button class="tbtn tbtn--wide" id="btnNewGame" title="Новая война">${icon('flag', 14)} Новый сценарий</button>
         </div>
       </div>
@@ -136,14 +138,16 @@ class Game {
           <button class="mbtn" id="btnMute" title="Звук">${icon('volume', 16)}</button>
         </div>
         <div class="map-legend">
-          <div class="legend-item"><i class="lg-line lg-adv"></i>Наступление «Атлас»</div>
-          <div class="legend-item"><i class="lg-line lg-ret"></i>Наступление «Меридиан»</div>
+          <div class="legend-item"><i class="lg-line lg-adv"></i>Наступление ${s.factions[0].short}</div>
+          <div class="legend-item"><i class="lg-line lg-ret"></i>Наступление ${s.factions[1].short}</div>
           <div class="legend-item"><i class="lg-line lg-crit"></i>Критический участок</div>
           <div class="legend-item"><i class="lg-battle"></i>Битва (клик — 3D)</div>
+          <div class="legend-item"><i class="lg-rail"></i>Ж/д · город · дивизия</div>
         </div>
-        <div class="map-hint">${icon('crosshair', 13)} НАЖМИТЕ НА БИТВУ, ЧТОБЫ НАБЛЮДАТЬ СРАЖЕНИЕ В 3D</div>
+        <div class="map-hint">${s.peaceful ? `${icon('globe', 13)} МИР — ОБЪЯВИТЕ ВОЙНУ ИЛИ ВЫБЕРИТЕ ДРУГОЙ СЦЕНАРИЙ` : `${icon('crosshair', 13)} НАЖМИТЕ НА БИТВУ, ЧТОБЫ НАБЛЮДАТЬ СРАЖЕНИЕ В 3D · ДО ${fmt(s.maxPerSide * 2)} СОЛДАТ В БОЮ`}</div>
       </div>
 
+      ${s.peaceful ? `<div class="peace-ribbon" id="peaceRibbon">${icon('globe', 14)} МИР · ${s.scenarioName.toUpperCase()} · ${s.scenarioYear} — война ещё не началась <button class="peace-ribbon__btn" id="btnDeclareWar">ОБЪЯВИТЬ ВОЙНУ</button></div>` : ''}
       <div class="hover-tooltip" id="hoverTip"></div>
       <div class="toasts" id="toasts"></div>
 
@@ -151,24 +155,33 @@ class Game {
         <div class="intro-box">
           <div class="intro-kicker">СИМУЛЯЦИЯ БОЕВЫХ ДЕЙСТВИЙ</div>
           <h1>WAR<span>OBSERVE</span></h1>
-          <div class="intro-sub">ОПЕРАЦИЯ «МЕРИДИАН»</div>
-          <p>Мир расколот. Коалиция «Атлас» и Союз «Меридиан» сошлись на двенадцати фронтах.
-          Наблюдайте за линиями фронта по реальной карте мира, следите за личным составом,
-          выбирайте битвы и смотрите их в 3D — или становитесь солдатом и воюйте от первого лица.</p>
+          <div class="intro-sub">ОТ НАПОЛЕОНА ДО НАШИХ ДНЕЙ</div>
+          <p>Семнадцать войн — от Бородина 1812 года до вымышленной операции «Меридиан».
+          Выберите сценарий, разожгите собственный конфликт или запустите мирный мир и решите,
+          кто начнёт войну. Наблюдайте битвы на реальной карте и смотрите их в 3D —
+          до 3000 солдат с каждой стороны.</p>
           <div class="intro-feats">
-            <div>${icon('globe', 18)}<b>Реальная карта</b><span>12 фронтов в Европе, Азии и Африке</span></div>
+            <div>${icon('globe', 18)}<b>17 сценариев</b><span>1812 · две мировые · Корея · 2026</span></div>
             <div>${icon('users', 18)}<b>Личный состав</b><span>Живой пересчёт сил и потерь</span></div>
-            <div>${icon('swords', 18)}<b>3D-сражения</b><span>До 2000 солдат в реальном времени</span></div>
+            <div>${icon('swords', 18)}<b>3D-сражения</b><span>До 3000 солдат на сторону</span></div>
             <div>${icon('crosshair', 18)}<b>Режим солдата</b><span>Сражайтесь от первого лица</span></div>
           </div>
-          <button class="intro-start" id="btnStart">${icon('play', 18)} НАЧАТЬ НАБЛЮДЕНИЕ</button>
-          <div class="intro-note">Вымышленный конфликт в реальных географических координатах. Демонстрационный сценарный симулятор.</div>
+          <div class="intro-actions">
+            <button class="intro-start" id="btnStart">${icon('play', 18)} НАЧАТЬ НАБЛЮДЕНИЕ</button>
+            <button class="intro-start intro-start--alt" id="btnPickScenario">${icon('flag', 18)} ВЫБРАТЬ СЦЕНАРИЙ</button>
+          </div>
+          <div class="intro-note">Сценарии воспроизводят реальные войны в реальных координатах; ход войны моделируется. Демонстрационный симулятор.</div>
         </div>
       </div>
     </div>`;
   }
 
   startIntros() {
+    $('#btnPickScenario')?.addEventListener('click', () => {
+      Sound.init();
+      Sound.click();
+      this.openScenarioPicker();
+    });
     $('#btnStart')?.addEventListener('click', () => {
       Sound.init();
       Sound.click();
@@ -192,12 +205,14 @@ class Game {
     const body = el('div', 'help-body');
     body.innerHTML = `
       <div class="help-grid">
-        <div class="help-card"><h4>${icon('map', 16)} Карта и фронты</h4><p>Колесо мыши — зум, зажать ЛКМ — панорама. Клик по фронту в списке или на карте — его сектора, личный состав и потери. Режимы карты «Контроль» и «Силы» показывают принадлежность стран.</p></div>
-        <div class="help-card"><h4>${icon('swords', 16)} Битвы</h4><p>Оранжевые звёзды — активные сражения. Клик по звезде открывает 3D-сцену: до 2000 солдат, окопы, артиллерия, ландшафт. Исходы просчитываются автоматически по силам сторон.</p></div>
+        <div class="help-card"><h4>${icon('flag', 16)} Сценарии</h4><p>Кнопка со сценарием в верхней панели открывает список 17 войн — от Бородина 1812 до 2026 года. У каждого свои страны, фронты, города, ж/д и эпоха формы. Мирный сценарий «Меридиан» позволяет самому объявить войну и выбрать фронты.</p></div>
+        <div class="help-card"><h4>${icon('map', 16)} Карта и фронты</h4><p>Колесо мыши — зум, зажать ЛКМ — панорама. Клик по фронту — его сектора, люди и потери. На карте видны города, железные дороги и счётчики дивизий (при приближении).</p></div>
+        <div class="help-card"><h4>${icon('swords', 16)} Битвы</h4><p>Оранжевые звёзды — активные сражения. Клик открывает 3D-сцену: до 3000 солдат на сторону, окопы, танки, грузовики, батареи и ландшафт по эпохе.</p></div>
+        <div class="help-card"><h4>${icon('crosshair', 16)} Редактор карт</h4><p>В списке сценариев есть «Редактор карт»: кликами нарисуйте линию фронта, поставьте города и соедините их железной дорогой — и сценарий сохранится в «Мои сценарии».</p></div>
         <div class="help-card"><h4>${icon('camera', 16)} Камеры боя</h4><p>«Кино» — режиссёрская камера сама выходит на лучшие ракурсы. «Орбита» — свободный облёт, управление мышью. «От 1-го лица» — стать солдатом.</p></div>
         <div class="help-card"><h4>${icon('crosshair', 16)} Режим солдата</h4><p>WASD — движение, Shift — бег, ЛКМ — огонь, R — перезарядка, F — артиллерия. Убивайте врагов — счёт идёт вам в статистику. Гибель: возрождение или выход в наблюдателя.</p></div>
       </div>
-      <div class="help-note">${icon('info', 16)} Все названия коалиций и ход событий — вымышленные. Страны, границы и примерные параметры армий — реальные.</div>`;
+      <div class="help-note">${icon('info', 16)} Исторические сценарии воспроизводят реальные войны в реальных координатах; вымышленная операция «Меридиан» — демонстрационный конфликт.</div>`;
     modal(`${icon('info', 20)} Как играть`, body, { wide: true });
   }
 
@@ -212,6 +227,8 @@ class Game {
       });
     });
     $('#btnNewGame')?.addEventListener('click', () => this.newGame());
+    $('#btnScenario')?.addEventListener('click', () => { Sound.click(); this.openScenarioPicker(); });
+    $('#btnDeclareWar')?.addEventListener('click', () => { Sound.click(); this.openWarDeclaration(); });
     $('#btnHelp')?.addEventListener('click', () => { Sound.click(); this.showHelp(); });
     $('#btnMute')?.addEventListener('click', (e) => {
       Sound.enabled = !Sound.enabled;
@@ -296,30 +313,357 @@ class Game {
     });
   }
 
+
+  /* ======================= MAP EDITOR (v2) ======================= */
+  editorOpen = false;
+  editorTool: 'front' | 'city' | 'rail' = 'front';
+  editorFronts: { id: string; name: string; lines: [number, number][]; sides: [string, string]; battles: { name: string; at: [number, number] }[] }[] = [];
+  editorCities: { name: string; at: [number, number]; level: 1 | 2 | 3 }[] = [];
+  editorRail: [number, number][] = [];
+  editorDraft: [number, number][] = [];
+  editorSeed = 1;
+
+  openMapEditor() {
+    if (this.editorOpen) return;
+    this.editorOpen = true;
+    this.editorFronts = [];
+    this.editorCities = [];
+    this.editorRail = [];
+    this.editorDraft = [];
+    this.editorSeed = 1850 + Math.floor(Math.random() * 200);
+    this.editorTool = 'front';
+    const bar = document.createElement('div');
+    bar.className = 'editor-bar';
+    bar.id = 'editorBar';
+    bar.innerHTML = `
+      <div class="editor-bar__title">${icon('crosshair', 16)} РЕДАКТОР КАРТ <span>клик по карте — поставить точку</span></div>
+      <div class="editor-bar__tools">
+        <button class="ebtn active" data-tool="front">Фронт</button>
+        <button class="ebtn" data-tool="city">Город</button>
+        <button class="ebtn" data-tool="rail">Ж/д</button>
+        <button class="ebtn" data-tool="undo">Отмена точки</button>
+      </div>
+      <div class="editor-bar__actions">
+        <button class="ebtn ebtn--ok" data-act="save">Сохранить</button>
+        <button class="ebtn ebtn--close" data-act="close">Закрыть</button>
+      </div>
+      <div class="editor-bar__status" id="editorStatus">Выберите инструмент и кликайте по карте. Фронт: 2–6 точек, затем «Сохранить фронт».</div>
+      <div class="editor-bar__list" id="editorList"></div>
+    `;
+    document.body.appendChild(bar);
+    // editor click routing on the map
+    this.editorClickHandler = (e: MouseEvent) => this.editorOnClick(e);
+    document.getElementById('mapCanvas')!.addEventListener('click', this.editorClickHandler, true);
+    bar.querySelectorAll('[data-tool]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const t = (b as HTMLElement).dataset.tool!;
+        if (t === 'undo') {
+          if (this.editorTool === 'front') this.editorDraft.pop();
+          else this.editorCities.pop();
+          this.renderEditorList();
+          return;
+        }
+        this.editorTool = t as any;
+        bar.querySelectorAll('[data-tool]').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        this.setEditorStatus(t === 'front' ? 'Кликайте по карте, чтобы задать линию фронта (минимум 2 точки).' : t === 'city' ? 'Клик — поставить город.' : 'Кликните город, затем второй город — между ними пройдёт ж/д.');
+      });
+    });
+    bar.querySelector('[data-act="close"]')!.addEventListener('click', () => this.closeMapEditor());
+    bar.querySelector('[data-act="save"]')!.addEventListener('click', () => this.saveEditorScenario());
+    const finish = document.createElement('button');
+    finish.className = 'ebtn ebtn--ok';
+    finish.textContent = 'Сохранить фронт';
+    finish.id = 'editorFinishFront';
+    finish.addEventListener('click', () => this.finishEditorFront());
+    bar.querySelector('.editor-bar__tools')!.appendChild(finish);
+  }
+
+  editorClickHandler: ((e: MouseEvent) => void) | null = null;
+
+  editorOnClick(e: MouseEvent) {
+    if (!this.editorOpen) return;
+    // convert screen px -> world % (uses the strategy map's own projection)
+    const canvas = document.getElementById('mapCanvas') as HTMLCanvasElement;
+    const rect = canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const [mx, my] = (this.map as any).screenToMap(sx, sy) as [number, number];
+    const lon = (mx / 1000) * 360 - 180;
+    const lat = 90 - (my / 500) * 180;
+    if (Math.abs(lat) > 70) return;
+    if (this.editorTool === 'front') {
+      this.editorDraft.push([lon, lat]);
+      this.setEditorStatus(`Точек фронта: ${this.editorDraft.length}. Нажмите «Сохранить фронт», когда линия готова.`);
+    } else if (this.editorTool === 'city') {
+      const name = prompt('Название города:', `Город ${this.editorCities.length + 1}`);
+      if (!name) return;
+      this.editorCities.push({ name, at: [lon, lat], level: (this.editorCities.length === 0 ? 3 : 2) as 1 | 2 | 3 });
+      this.setEditorStatus(`Городов: ${this.editorCities.length}.`);
+    } else {
+      // rail: nearest city to the click
+      let best = -1, bd = Infinity;
+      this.editorCities.forEach((c, i) => {
+        const d = (c.at[0] - lon) ** 2 + (c.at[1] - lat) ** 2;
+        if (d < bd) { bd = d; best = i; }
+      });
+      if (best < 0) { this.setEditorStatus('Сначала поставьте города, затем соединяйте их ж/д.'); return; }
+      const pending = (this as any)._railFrom;
+      if (pending === undefined || pending === null) {
+        (this as any)._railFrom = best;
+        this.setEditorStatus(`Ж/д: ${this.editorCities[best].name} → выберите второй город.`);
+      } else if (pending !== best) {
+        this.editorRail.push([pending, best] as [number, number]);
+        (this as any)._railFrom = null;
+        this.setEditorStatus(`Ж/д линий: ${this.editorRail.length}.`);
+      }
+    }
+    this.renderEditorList();
+  }
+
+  finishEditorFront() {
+    if (this.editorDraft.length < 2) {
+      this.setEditorStatus('Нужно минимум 2 точки для линии фронта.');
+      return;
+    }
+    const n = this.editorFronts.length + 1;
+    const battle = prompt('Название ключевой битвы на фронте:', `Битва ${n}`);
+    const mid = this.editorDraft[Math.floor(this.editorDraft.length / 2)];
+    this.editorFronts.push({
+      id: `ef${n}`,
+      name: `Фронт ${n}`,
+      lines: [...this.editorDraft],
+      sides: ['RU', 'DE'],
+      battles: [{ name: battle || `Битва ${n}`, at: [mid[0], mid[1]] }],
+    });
+    this.editorDraft = [];
+    this.renderEditorList();
+    this.setEditorStatus(`Фронтов: ${this.editorFronts.length}.`);
+  }
+
+  renderEditorList() {
+    const list = document.getElementById('editorList');
+    if (!list) return;
+    const rows: string[] = [];
+    this.editorFronts.forEach((f, i) => rows.push(`<span class="ed-chip ed-chip--front">${f.name} · ${f.battles[0]?.name ?? ''} <b data-rmf="${i}">×</b></span>`));
+    if (this.editorDraft.length) rows.push(`<span class="ed-chip ed-chip--draft">черновик · ${this.editorDraft.length} т.</span>`);
+    this.editorCities.forEach((c, i) => rows.push(`<span class="ed-chip ed-chip--city">${c.name} <b data-rmc="${i}">×</b></span>`));
+    this.editorRail.forEach(([, b], i) => rows.push(`<span class="ed-chip ed-chip--rail">ж/д → ${this.editorCities[b]?.name ?? '?'} <b data-rmr="${i}">×</b></span>`));
+    list.innerHTML = rows.join('') + (rows.length ? '' : '<span class="ed-chip ed-chip--empty">пока пусто</span>');
+    list.querySelectorAll('[data-rmf]').forEach((b) => b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.editorFronts.splice(Number((b as HTMLElement).dataset.rmf), 1);
+      this.renderEditorList();
+    }));
+    list.querySelectorAll('[data-rmc]').forEach((b) => b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.editorCities.splice(Number((b as HTMLElement).dataset.rmc), 1);
+      this.renderEditorList();
+    }));
+    list.querySelectorAll('[data-rmr]').forEach((b) => b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.editorRail.splice(Number((b as HTMLElement).dataset.rmr), 1);
+      this.renderEditorList();
+    }));
+  }
+
+  setEditorStatus(txt: string) {
+    const el2 = document.getElementById('editorStatus');
+    if (el2) el2.textContent = txt;
+  }
+
+  saveEditorScenario() {
+    if (!this.editorFronts.length) {
+      this.setEditorStatus('Добавьте хотя бы один фронт перед сохранением.');
+      return;
+    }
+    const name = prompt('Название сценария:', `Моя война ${this.state.scenarioYear + 1}`);
+    if (!name) return;
+    const id = `custom_${Date.now().toString(36)}`;
+    const sc: Scenario = {
+      id,
+      year: this.editorSeed,
+      date: `${this.editorSeed}`,
+      name,
+      subtitle: 'Пользовательский сценарий из редактора карт',
+      era: this.state.era,
+      description: 'Сценарий, созданный в редакторе: собственные линии фронтов, города и железные дороги.',
+      factions: this.state.factions
+        ? { A: { ...this.state.factions[0], countries: this.state.factions[0].countries }, B: { ...this.state.factions[1], countries: this.state.factions[1].countries } }
+        : { A: { name: 'Коалиция «Атлас»', short: 'Атлас', color: '#5b9bff', countries: ['RU'] }, B: { name: 'Союз «Меридиан»', short: 'Меридиан', color: '#ff7a5b', countries: ['DE'] } },
+      fronts: this.editorFronts.map((f) => ({
+        id: f.id,
+        name: f.name,
+        area: f.name,
+        sides: f.sides,
+        lines: f.lines,
+        battles: f.battles,
+      })),
+      cities: this.editorCities.map((c) => ({ name: c.name, at: c.at, level: c.level })),
+      rail: this.editorRail,
+      battleScale: 1,
+      maxPerSide: 3000,
+    } as Scenario;
+    saveCustomScenario(sc);
+    this.closeMapEditor();
+    toast(`Сценарий «${name}» сохранён в «Мои сценарии».`, 'info');
+    this.openScenarioPicker();
+  }
+
+  closeMapEditor() {
+    this.editorOpen = false;
+    if (this.editorClickHandler) {
+      document.getElementById('mapCanvas')?.removeEventListener('click', this.editorClickHandler, true);
+      this.editorClickHandler = null;
+    }
+    document.getElementById('editorBar')?.remove();
+    this.editorDraft = [];
+  }
+
   newGame() {
     Sound.select();
-    const body = el('div', 'newgame-body');
-    body.innerHTML = `<p>Начать новый сценарий? Текущий прогресс войны будет сброшен, фронты и битвы пересозданы.</p>`;
-    const foot = el('div', 'modal__foot');
-    const ok = el('button', 'batbtn primary', 'Начать заново');
-    const cancel = el('button', 'batbtn', 'Отмена');
-    foot.append(cancel, ok);
-    const m = modal('Новый сценарий', body, { footer: foot });
-    cancel.addEventListener('click', () => (m as any).close());
-    ok.addEventListener('click', () => {
+    this.openScenarioPicker();
+  }
+
+  /** Scenario browser: 17 wars, grouped by era. */
+  openScenarioPicker() {
+    const body = el('div', 'scenario-picker');
+    const groups = new Map<Era, Scenario[]>();
+    for (const sc of SCENARIOS) {
+      const g = sc.peaceful ? 'modern' : sc.era;
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g)!.push(sc);
+    }
+    let html = `<div class="scenario-picker__bar">
+      <p class="scenario-picker__lead">Выберите войну и сеттинг. У каждого сценария свои страны, фронты, города и размер сражений — от набегов на 1 500 человек до 3 000 солдат на сторону в одном бою.</p>
+      <button class="batbtn" id="scEditor">${icon('crosshair', 14)} Редактор карт</button>
+    </div>`;
+    for (const sc of SCENARIOS) {
+      const isCurrent = sc.id === this.state.scenarioId;
+      html += `
+        <button class="sc-card${isCurrent ? ' is-current' : ''}" data-sc="${sc.id}">
+          <div class="sc-card__era">${ERA_LABEL[sc.era]} · ${sc.year}</div>
+          <div class="sc-card__name">${sc.name}</div>
+          <div class="sc-card__sub">${sc.subtitle}</div>
+          <div class="sc-card__meta">
+            <span>${sc.factions.A.short} vs ${sc.factions.B.short}</span>
+            <span>${sc.fronts.length} фронт(ов)</span>
+            <span>до ${fmt(sc.maxPerSide ?? 3000)} / сторона</span>
+            ${sc.peaceful ? '<span class="sc-card__peace">мирный старт</span>' : ''}
+          </div>
+        </button>`;
+    }
+    const custom = loadCustomScenarios();
+    if (custom.length) {
+      html += `<div class="scenario-picker__divider">МОИ СЦЕНАРИИ</div>`;
+      for (const sc of custom) {
+        html += `
+          <div class="sc-card sc-card--custom" data-sc="${sc.id}">
+            <button class="sc-card__del" data-del="${sc.id}" title="Удалить">×</button>
+            <div class="sc-card__era">СВОЙ СЦЕНАРИЙ · ${sc.year}</div>
+            <div class="sc-card__name">${sc.name}</div>
+            <div class="sc-card__sub">${sc.subtitle}</div>
+            <div class="sc-card__meta"><span>${sc.factions.A.short} vs ${sc.factions.B.short}</span><span>${sc.fronts.length} фронт(ов)</span><span>${sc.cities.length} городов</span></div>
+          </div>`;
+      }
+    }
+    body.innerHTML = html;
+    const m = modal(`${icon('flag', 18)} Сценарии — 1812…2026`, body, { wide: true });
+    body.querySelector('#scEditor')?.addEventListener('click', () => { (m as any).close(); this.openMapEditor(); });
+    body.querySelectorAll('[data-del]').forEach((b) => {
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        deleteCustomScenario((b as HTMLElement).dataset.del!);
+        (m as any).close();
+        this.openScenarioPicker();
+      });
+    });
+    body.querySelectorAll('[data-sc]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const id = (b as HTMLElement).dataset.sc!;
+        (m as any).close();
+        this.startScenario(id);
+      });
+    });
+    void groups;
+  }
+
+  startScenario(id: string) {
+    const sc = allScenarios().find((x) => x.id === id);
+    if (!sc) return;
+    this.state = createInitialState(Math.floor(Math.random() * 100000), id);
+    (this.map as any).state = this.state;
+    this.map.selectFront(null);
+    if (this.map.selectedFrontId) this.map.selectedFrontId = null;
+    this.renderFrontList();
+    this.renderBattleList();
+    this.renderFactions();
+    this.selectedFront = null;
+    this.selectedBattle = null;
+    this.updateTopBar(true);
+    this.hudIntel();
+    this.map.flyTo(sc.cities[0]?.at[1] ?? 40, sc.cities[0]?.at[0] ?? 20, 2.6);
+    toast(`Сценарий «${sc.name}» (${sc.year}) запущен.`, 'info');
+    if (sc.peaceful) setTimeout(() => this.openWarDeclaration(), 900);
+  }
+
+  /** Peaceful start: the player picks the aggressor and the fronts to ignite. */
+  openWarDeclaration() {
+    if (!this.state.peaceful) return;
+    const st = this.state;
+    const body = el('div', 'war-decl');
+    body.innerHTML = `
+      <p class="war-decl__lead">Мир ещё держится. Выберите, кто начнёт войну и на каких направлениях —
+      или оставьте всё как есть и наблюдайте за дипломатией.</p>
+      <div class="war-decl__sides">
+        <button class="war-decl__side" data-side="A">
+          <b>${st.factions[0].name}</b><span>${st.factions[0].short}</span>
+        </button>
+        <button class="war-decl__side" data-side="B">
+          <b>${st.factions[1].name}</b><span>${st.factions[1].short}</span>
+        </button>
+      </div>
+      <div class="war-decl__fronts">
+        ${st.fronts.map((f) => `<label class="war-decl__front"><input type="checkbox" value="${f.id}" checked/> ${f.name}</label>`).join('')}
+      </div>
+      <div class="war-decl__actions">
+        <button class="batbtn primary big" id="warGo">${icon('swords', 16)} Начать войну</button>
+        <button class="batbtn big" id="warBattle">${icon('eye', 16)} Сразу в бой (3D)</button>
+        <button class="batbtn" id="warPeace">Остаться в мире</button>
+      </div>`;
+    const m = modal(`${icon('flag', 18)} Объявление войны`, body, { wide: true });
+    let side: 'A' | 'B' = 'A';
+    body.querySelectorAll('[data-side]').forEach((b) => {
+      b.addEventListener('click', () => {
+        side = ((b as HTMLElement).dataset.side as 'A' | 'B');
+        body.querySelectorAll('[data-side]').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        Sound.click();
+      });
+    });
+    (body.querySelector('[data-side="A"]') as HTMLElement).classList.add('active');
+    body.querySelector('#warPeace')!.addEventListener('click', () => (m as any).close());
+    body.querySelector('#warBattle')!.addEventListener('click', () => {
+      const ids = Array.from(body.querySelectorAll<HTMLInputElement>('input[type=checkbox]:checked')).map((i) => i.value);
+      startWar(this.state, side, ids);
       (m as any).close();
-      this.state = createInitialState(Math.floor(Math.random() * 100000));
-      (this.map as any).state = this.state;
-      this.map.selectFront(null);
-      if (this.map.selectedFrontId) this.map.selectedFrontId = null;
       this.renderFrontList();
       this.renderBattleList();
-      this.renderFactions();
-      this.selectedFront = null;
-      this.selectedBattle = null;
-      this.updateTopBar(true);
+      this.updateTopBar();
       this.hudIntel();
-      toast('Новый сценарий запущен. Фронты пересозданы.', 'info');
+      const b = this.state.battles.find((x) => x.status !== 'resolved');
+      if (b) setTimeout(() => this.launchBattle(b), 300);
+      else toast('Битвы ещё не сформированы — ускорьте время.', 'info');
+    });
+    body.querySelector('#warGo')!.addEventListener('click', () => {
+      const ids = Array.from(body.querySelectorAll<HTMLInputElement>('input[type=checkbox]:checked')).map((i) => i.value);
+      startWar(this.state, side, ids);
+      (m as any).close();
+      this.renderFrontList();
+      this.renderBattleList();
+      this.updateTopBar();
+      this.hudIntel();
+      toast('Война объявлена. Фронты активированы.', 'alert');
     });
   }
 
@@ -388,7 +732,7 @@ class Game {
         <button class="batbtn primary big" data-act="3d">${icon('eye', 18)} НАБЛЮДАТЬ В 3D</button>
         <button class="batbtn big" data-act="fp">${icon('crosshair', 18)} СТАТЬ СОЛДАТОМ</button>
       </div>
-      <div class="brief-note">${icon('info', 13)} В 3D-сцене до 2000 солдат. Камера «Кино» показывает сражение как в кинохронике.</div>`;
+      <div class="brief-note">${icon('info', 13)} В 3D-сцене до ${fmt(Math.min(6000, b.displayCount ?? 2000))} солдат (${fmt(Math.min(3000, Math.round((b.displayCount ?? 2000) / 2)))} на сторону). Эпоха: ${ERA_LABEL[b.era ?? 'modern'] ?? 'современность'}. Камера «Кино» показывает сражение как в кинохронике.</div>`;
     const m = modal('Оперативная сводка', body, { wide: true });
     body.querySelector('[data-act="3d"]')!.addEventListener('click', () => {
       (m as any).close();
@@ -433,6 +777,13 @@ class Game {
     scene.onPlayerKills = (n) => { this.playerKillsTotal = n; };
   }
   playerKillsTotal = 0;
+
+  ensureWarStarted() {
+    if (!this.state.peaceful) return;
+    this.state.peaceful = false;
+    this.renderFrontList();
+    $('#peaceRibbon')?.remove();
+  }
 
   onBattleFinished(b: Battle, res: BattleResult) {
     // apply result back into the strategic state
@@ -486,7 +837,19 @@ class Game {
   updateTopBar(force = false) {
     const s = this.state;
     setText($('#hudClock'), fmtClock(s.hours));
-    setText($('#hudDate'), fmtDate(s.hours, '2026-05-14'));
+
+    setText($('#hudDate'), fmtDate(s.hours, s.startDate ?? '2026-05-14'));
+    setText($('#hudScenario'), s.scenarioName.toUpperCase());
+    setText($('#hudScenarioTop'), s.scenarioName.toUpperCase());
+    const modeEl = $('#hudMode');
+    if (modeEl) {
+      modeEl.textContent = s.peaceful ? 'МИР' : 'ВОЙНА';
+      modeEl.className = 'brand-mode ' + (s.peaceful ? 'is-peace' : 'is-war');
+    }
+    setText($('#hudScenarioYear'), `${s.scenarioYear}`);
+    const chip = $('#btnScenario');
+    if (chip) chip.innerHTML = `${icon('flag', 14)} <b>${s.scenarioName.toUpperCase()}</b> · ${s.scenarioYear}`;
+    document.title = `WAR OBSERVE — ${s.scenarioName}`;
     setText($('#hudScoreA'), String(s.scored.A));
     setText($('#hudScoreB'), String(s.scored.B));
     setText($('#hudLossA'), fmtShort(s.totalLosses.A));
@@ -554,23 +917,26 @@ class Game {
         <div class="panel__head"><span>${icon('tower', 14)} ОПЕРАТИВНАЯ ОБСТАНОВКА</span><span class="live-dot">LIVE</span></div>
         <div class="intel-overview">
           <div class="intel-hero">
-            <div class="intel-hero__title">Конфликт «Меридиан»</div>
-            <div class="intel-hero__sub">Выберите фронт на карте для деталей</div>
+            <div class="intel-hero__title">${s.scenarioName}</div>
+            <div class="intel-hero__sub">${ERA_LABEL[s.era] ?? ''} · ${s.scenarioYear} · ${s.peaceful ? 'мир' : 'война'} · выберите фронт на карте</div>
           </div>
           <div class="intel-grid">
             <div><span>Активных фронтов</span><b>${active} / ${s.fronts.length}</b></div>
             <div><span>Битв в реальном времени</span><b>${s.battles.filter((b) => b.status !== 'resolved').length}</b></div>
-            <div><span>Силы «Атлас»</span><b class="c-a">${fmtShort(totalA)}</b></div>
-            <div><span>Силы «Меридиан»</span><b class="c-b">${fmtShort(totalB)}</b></div>
+            <div><span>Силы ${s.factions[0].short}</span><b class="c-a">${fmtShort(totalA)}</b></div>
+            <div><span>Силы ${s.factions[1].short}</span><b class="c-b">${fmtShort(totalB)}</b></div>
+            <div><span>Дивизий на карте</span><b>${s.divisions.length}</b></div>
+            <div><span>Городов / ж-д линий</span><b>${s.cities.length} / ${s.rail.length}</b></div>
+            <div><span>Господство ${s.factions[0].short}</span><b>${Math.round((s.cities.filter((c) => c.owner === 'A').length / Math.max(1, s.cities.length)) * 100)}%</b></div>
           </div>
           <div class="intel-sides">
             <div class="intel-faction intel-faction--a">
               <div class="intel-faction__emblem">A</div>
-              <div><b>${FACTION_BLUE.name}</b><span>${FACTION_BLUE.countries.length} государств</span></div>
+              <div><b>${s.factions[0].name}</b><span>${s.factions[0].countries.length} государств</span></div>
             </div>
             <div class="intel-faction intel-faction--b">
               <div class="intel-faction__emblem">M</div>
-              <div><b>${FACTION_RED.name}</b><span>${FACTION_RED.countries.length} государств</span></div>
+              <div><b>${s.factions[1].name}</b><span>${s.factions[1].countries.length} государств</span></div>
             </div>
           </div>
           <div class="intel-top">

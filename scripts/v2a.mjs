@@ -1,0 +1,30 @@
+import { chromium } from 'playwright';
+const browser = await chromium.connectOverCDP('http://127.0.0.1:9335');
+const ctx = browser.contexts()[0];
+const page = await ctx.newPage();
+const errs = [];
+page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text().slice(0, 200)); });
+page.on('pageerror', (e) => errs.push('PAGEERR ' + e.message.slice(0, 200)));
+await page.goto('http://127.0.0.1:4173/index.html', { waitUntil: 'load' });
+await page.waitForTimeout(1200);
+console.log('loaded, title:', await page.title());
+await page.evaluate(() => { document.querySelector('#btnStart')?.click(); });
+await page.waitForTimeout(900);
+const pick = await page.evaluate(() => {
+  const g = window.game;
+  g.openScenarioPicker();
+  return document.querySelectorAll('[data-sc]').length;
+});
+console.log('scenario cards:', pick);
+await page.screenshot({ path: 'shots/v2-picker.png' });
+await page.evaluate(() => { document.querySelector('[data-sc="barbarossa1941"]')?.click(); });
+await page.waitForTimeout(900);
+const st = await page.evaluate(() => {
+  const s = window.game.state;
+  return { id: s.scenarioId, era: s.era, fronts: s.fronts.length, cities: s.cities.length, rail: s.rail.length, div: s.divisions.length, battles: s.battles.length, max: s.maxPerSide, peaceful: s.peaceful, sample: s.battles[0] && { n: s.battles[0].name, dc: s.battles[0].displayCount, w: s.battles[0].fieldWidth, t: s.battles[0].terrainKind } };
+});
+console.log('state:', JSON.stringify(st));
+await page.screenshot({ path: 'shots/v2-map.png' });
+console.log('errs:', JSON.stringify(errs.slice(0, 5)));
+await page.close();
+process.exit(0);

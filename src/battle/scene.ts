@@ -4,12 +4,13 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { Terrain, FIELD_W, FIELD_D } from './terrain';
+import { Terrain, DEFAULT_FIELD_W, DEFAULT_FIELD_D } from './terrain';
 import { Army, Soldier, Team } from './army';
 import { RNG, clamp, lerp, damp, fmt, fmtShort, TAU, makeNoise, easeOutCubic } from '../util';
 import { Battle, BattleResult, Side } from '../data/game';
 import { country } from '../data/world';
 import { flagImg, icon, hexAlpha } from '../ui';
+import { ERA_PALETTE, Era, battlefieldWidth } from '../data/scenarios';
 import { Sound } from '../audio';
 
 export type CameraMode = 'orbit' | 'cinematic' | 'fp';
@@ -143,23 +144,51 @@ export class BattleScene {
     fill.position.set(60, 30, 110);
     this.scene.add(fill);
 
-    // terrain variant determined by battle location
-    const variant = ((this.battle.seed >>> 13) % 5 + 5) % 5;
-    this.terrain = new Terrain({ seed: this.battle.seed, variant });
+    // terrain variant determined by battle location, landscape features by era/place
+    const variant = ((this.battle.seed >>> 13) % 7 + 7) % 7;
+    const era: Era = this.battle.era ?? 'modern';
+    const eraInfo = ERA_PALETTE[era];
+    const shown = Math.min(6000, this.battle.displayCount ?? 2000);
+    const width = this.battle.fieldWidth ?? battlefieldWidth(shown);
+    const depth = clamp(Math.round(width * 0.66), 150, 230);
+    const isBocage = this.battle.terrainKind === 'bocage';
+    const riverSide = this.battle.terrainKind === 'river';
+    this.terrain = new Terrain({
+      seed: this.battle.seed,
+      variant,
+      width,
+      depth,
+      era,
+      features: variant,
+      bocage: isBocage,
+      river: riverSide,
+    });
     this.scene.add(this.terrain.group);
+    this.orbit.dist = Math.max(70, width * 0.46);
+    this.camera.position.set(0, width * 0.30, width * 0.42);
     const strengthA = Math.max(1, this.battle.forces.A);
     const strengthB = Math.max(1, this.battle.forces.B);
-    const cA = clamp(Math.round((strengthA / (strengthA + strengthB)) * 2000), 160, 1000);
-    const cB = clamp(2000 - cA, 160, 1000);
+    const capPerSide = clamp(shown / 2, 160, 3000);
+    const cA = clamp(Math.round((strengthA / (strengthA + strengthB)) * shown), 160, Math.round(capPerSide));
+    const cB = clamp(shown - cA, 160, Math.round(capPerSide));
     const totalShown = this.battle.forces.A + this.battle.forces.B;
     this.perSoldierA = this.battle.forces.A / cA;
     this.perSoldierB = this.battle.forces.B / cB;
     void totalShown;
+    const armoredEra = era === 'ww2' || era === 'modern' || era === 'cold';
+    const motorEra = armoredEra || era === 'interwar';
+    const gunEra = era !== 'napoleonic' ? 1 : 1;
+    void gunEra;
+    void eraInfo;
     this.army = new Army({
-      countA: clamp(cA, 200, 1000),
-      countB: clamp(cB, 200, 1000),
+      countA: clamp(cA, 200, 3000),
+      countB: clamp(cB, 200, 3000),
       terrain: this.terrain,
       seed: this.battle.seed,
+      era,
+      tanks: armoredEra ? Math.round(clamp(shown / 340, 0, 16)) : 0,
+      trucks: motorEra ? Math.round(clamp(shown / 420, 0, 12)) : 0,
+      guns: era === 'napoleonic' ? 14 : era === 'acw' || era === 'crimea' ? 10 : 8,
     });
     this.scene.add(this.army.group);
     this.army.onKill = (killer, victim) => this.onKill(killer, victim);
@@ -666,8 +695,8 @@ export class BattleScene {
         const right = new THREE.Vector3(fwd.z, 0, -fwd.x);
         this.orbit.target.addScaledVector(right, -dx * s);
         this.orbit.target.addScaledVector(fwd, dy * s);
-        this.orbit.target.x = clamp(this.orbit.target.x, -FIELD_W / 2 + 10, FIELD_W / 2 - 10);
-        this.orbit.target.z = clamp(this.orbit.target.z, -FIELD_D / 2 + 10, FIELD_D / 2 - 10);
+        this.orbit.target.x = clamp(this.orbit.target.x, -this.terrain.W / 2 + 10, this.terrain.W / 2 - 10);
+        this.orbit.target.z = clamp(this.orbit.target.z, -this.terrain.D / 2 + 10, this.terrain.D / 2 - 10);
         this.orbit.target.y = clamp(this.orbit.target.y, 0, 20);
         this.orbitAnim = null;
       }
@@ -677,7 +706,7 @@ export class BattleScene {
     c.addEventListener('wheel', (e) => {
       if (this.mode === 'fp') return;
       e.preventDefault();
-      this.orbit.dist = clamp(this.orbit.dist * Math.exp(e.deltaY * 0.0012), 6, 260);
+      this.orbit.dist = clamp(this.orbit.dist * Math.exp(e.deltaY * 0.0012), 6, Math.max(260, this.terrain.W * 0.9));
       this.orbitAnim = null;
       if (this.mode === 'cinematic') {
         this.applyCameraMode('orbit');
@@ -1018,7 +1047,7 @@ export class BattleScene {
       this.fps = this.fpsFrames / this.fpsAccum;
       this.fpsAccum = 0;
       this.fpsFrames = 0;
-      if (this.fps < 38 && !this.lowQuality && !this.firstFrame) this.degradeQuality();
+      if (this.fps < 38 && !this.lowQuality && !this.firstFrame && this.fpsAccum > 0) this.degradeQuality();
     }
     this.firstFrame = false;
 
@@ -1055,7 +1084,12 @@ export class BattleScene {
 
   degradeQuality() {
     this.lowQuality = true;
-    this.renderer.setPixelRatio(1);
+    // software / weak GPUs: half resolution and no bloom — the single biggest render win
+    this.renderer.setPixelRatio(0.75);
+    this.renderer.shadowMap.enabled = false;
+    this.scene.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).castShadow = false;
+    });
     if (this.bloom) this.bloom.enabled = false;
     const q = this.hudRoot.querySelector('[data-act="quality"]') as HTMLElement;
     if (q) q.textContent = 'LQ';

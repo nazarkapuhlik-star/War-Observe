@@ -1,13 +1,14 @@
 import * as THREE from 'three';
 import { Terrain } from './terrain';
 import { RNG, clamp, lerp, TAU, easeOutCubic } from '../util';
+import { ERA_PALETTE, Era } from '../data/scenarios';
 
 export type Team = 0 | 1; // 0 = A (blue), 1 = B (red)
 
 export type UnitState = 'advance' | 'fight' | 'retreat' | 'down' | 'hold' | 'flee' | 'dead';
 
-const MAX_UNITS = 1000;
-const ACTIVE_PER_TEAM = 1000;
+const MAX_UNITS = 3000;
+const ACTIVE_PER_TEAM = 3000;
 
 // Soldier AI state
 export interface Soldier {
@@ -44,6 +45,14 @@ export interface ArmyConfig {
   countB: number;
   terrain: Terrain;
   seed: number;
+  /** uniform era — changes helmets/rifle colours and tank props */
+  era?: string;
+  /** number of tanks per team (0 disables) */
+  tanks?: number;
+  /** number of trucks per team (motorisation) */
+  trucks?: number;
+  /** number of field guns per team */
+  guns?: number;
 }
 
 interface Flash {
@@ -84,12 +93,50 @@ export class Army {
   casualtiesA = 0;
   casualtiesB = 0;
   retreatThreshold = 0.42;
+  /** spatial grid sizing, recomputed when the field/army size changes */
+  gridCell = 12;
+  gridW = 24;
+  gridH = 17;
+  /** per-unit cached palette (no Color churn in the hot loop) */
+  cachedPal: { body: THREE.Color; helm: THREE.Color; legs: THREE.Color }[] = [];
+  palA!: { body: THREE.Color; helm: THREE.Color; legs: THREE.Color };
+  palB!: { body: THREE.Color; helm: THREE.Color; legs: THREE.Color };
+  /** visual refresh cadence for big armies (every N update ticks) */
+  visualEvery = 1;
+  visualTick = 0;
+  updateTick = 0;
+
+  /** Scale-dependent tuning: grid size, visual refresh, shadow budget. */
+  tuneForScale() {
+    const W = this.terrain.W, D = this.terrain.D;
+    this.gridCell = 12;
+    this.gridW = Math.ceil(W / this.gridCell) + 2;
+    this.gridH = Math.ceil(D / this.gridCell) + 2;
+    const n = this.cfg.countA + this.cfg.countB;
+    // above ~3000 men, refresh instance colours less often and drop shadow casting
+    this.visualEvery = n > 4200 ? 3 : n > 2400 ? 2 : 1;
+    // only bodies cast shadows; limbs/heads/helmets/rifles all stay off (big win)
+    for (const m of [this.bodies, this.heads, this.helmets, this.legsL, this.legsR, this.armsL, this.armsR, this.rifles]) {
+      m.castShadow = false;
+    }
+    if (n <= 2400) {
+      this.bodies.castShadow = true;
+    }
+    this.heavy = n > 3000;
+  }
+
+  /** 6000-man battles: cheap particle streams and coarser targeting */
+  heavy = false;
+  launchParity = 0;
+  /** last simulation time, for stateless animations */
+  timeRef = 0;
 
   constructor(cfg: ArmyConfig) {
     this.cfg = cfg;
     this.terrain = cfg.terrain;
     this.rng = new RNG(cfg.seed ^ 0xabc);
     this.buildInstances();
+    this.tuneForScale();
     this.spawn(cfg.countA, cfg.countB);
     // flash / blood / tracer meshes
     const flashGeo = new THREE.PlaneGeometry(1.1, 1.1);
@@ -113,6 +160,112 @@ export class Army {
     this.tracerMesh.frustumCulled = false;
     this.tracerMesh.count = 0;
     this.group.add(this.tracerMesh);
+    this.buildVehicles();
+  }
+
+  /** Tanks, trucks and field guns parked behind each line. */
+  buildVehicles() {
+    const cfg = this.cfg;
+    const tanks = cfg.tanks ?? 0;
+    const trucks = cfg.trucks ?? 0;
+    const guns = cfg.guns ?? 0;
+    if (!tanks && !trucks && !guns) return;
+    const rng = this.rng;
+    const W = this.terrain.W;
+    const D = this.terrain.D;
+    const forTeam = (team: Team) => {
+      const dir = team === 0 ? -1 : 1;
+      const color = team === 0 ? 0x47523c : 0x6b5a3c;
+      const dark = 0x2b2b25;
+      const hullMat = new THREE.MeshStandardMaterial({ color, roughness: 0.85, metalness: 0.3 });
+      const trackMat = new THREE.MeshStandardMaterial({ color: dark, roughness: 1 });
+      const place = (i: number, count: number, zBack: number) => {
+        const span = W * 0.72;
+        const x = -span / 2 + (span * (i + 0.5)) / count + rng.range(-2, 2);
+        const z = dir * zBack + rng.range(-1.5, 1.5);
+        return { x: clamp(x, -W / 2 + 8, W / 2 - 8), z: clamp(z, -D / 2 + 6, D / 2 - 6) };
+      };
+      for (let i = 0; i < tanks; i++) {
+        const p = place(i, tanks, D * 0.34);
+        const g = new THREE.Group();
+        const hull = new THREE.Mesh(new THREE.BoxGeometry(4.6, 1.0, 7.2), hullMat);
+        hull.position.y = 1.15;
+        hull.castShadow = true;
+        g.add(hull);
+        const turret = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 1.5, 1.0, 8), hullMat);
+        turret.position.set(0, 1.95, -0.4);
+        turret.castShadow = true;
+        g.add(turret);
+        const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 5.6, 6), trackMat);
+        barrel.rotation.x = Math.PI / 2;
+        barrel.position.set(0, 2.05, -3.2);
+        g.add(barrel);
+        for (const sx of [-2.1, 2.1]) {
+          const tr = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.25, 7.6), trackMat);
+          tr.position.set(sx, 0.62, 0);
+          tr.castShadow = true;
+          g.add(tr);
+        }
+        g.position.set(p.x, this.terrain.getHeight(p.x, p.z), p.z);
+        g.rotation.y = dir > 0 ? Math.PI : 0;
+        g.rotation.y += rng.range(-0.18, 0.18);
+        g.userData.isVehicle = true;
+        g.userData.team = team;
+        this.group.add(g);
+      }
+      for (let i = 0; i < trucks; i++) {
+        const p = place(i, Math.max(trucks, 1) + 1, D * 0.42);
+        const g = new THREE.Group();
+        const bed = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.5, 6.4), hullMat);
+        bed.position.y = 1.4;
+        bed.castShadow = true;
+        g.add(bed);
+        const cab = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.2, 1.8), trackMat);
+        cab.position.set(0, 1.35, -3.0);
+        g.add(cab);
+        const canvasTop = new THREE.Mesh(
+          new THREE.CylinderGeometry(1.15, 1.15, 5.0, 10, 1, true, 0, Math.PI),
+          new THREE.MeshStandardMaterial({ color: 0x6a6a55, roughness: 1, side: THREE.DoubleSide })
+        );
+        canvasTop.rotation.z = Math.PI / 2;
+        canvasTop.rotation.y = Math.PI / 2;
+        canvasTop.position.set(0, 2.35, 0.2);
+        g.add(canvasTop);
+        for (const sz of [-2.3, 2.0]) {
+          for (const sx of [-1.2, 1.2]) {
+            const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.35, 10), trackMat);
+            wheel.rotation.z = Math.PI / 2;
+            wheel.position.set(sx, 0.55, sz);
+            g.add(wheel);
+          }
+        }
+        g.position.set(p.x, this.terrain.getHeight(p.x, p.z), p.z);
+        g.rotation.y = dir > 0 ? Math.PI : 0;
+        this.group.add(g);
+      }
+      for (let i = 0; i < guns; i++) {
+        const p = place(i, Math.max(guns, 1), D * 0.28);
+        const g = new THREE.Group();
+        const shield = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.1, 0.18), hullMat);
+        shield.position.y = 1.0;
+        g.add(shield);
+        const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 3.4, 6), trackMat);
+        barrel.rotation.x = Math.PI / 2 - 0.18;
+        barrel.position.set(0, 1.25, -1.5);
+        g.add(barrel);
+        for (const sx of [-0.8, 0.8]) {
+          const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.65, 0.22, 12), trackMat);
+          wheel.rotation.z = Math.PI / 2;
+          wheel.position.set(sx, 0.65, 0.2);
+          g.add(wheel);
+        }
+        g.position.set(p.x, this.terrain.getHeight(p.x, p.z), p.z);
+        g.rotation.y = (dir > 0 ? Math.PI : 0) + rng.range(-0.3, 0.3);
+        this.group.add(g);
+      }
+    };
+    forTeam(0);
+    forTeam(1);
   }
 
   buildInstances() {
@@ -175,6 +328,16 @@ export class Army {
   }
 
   uniformColor(team: Team): { body: THREE.Color; helm: THREE.Color; legs: THREE.Color } {
+    // scenario era overrides the default kit colours (napoleonic blue/red etc.)
+    const era = this.cfg.era as Era | undefined;
+    if (era && ERA_PALETTE[era]) {
+      const pal = team === 0 ? ERA_PALETTE[era].a : ERA_PALETTE[era].b;
+      return {
+        body: new THREE.Color(pal.body),
+        helm: new THREE.Color(pal.helm),
+        legs: new THREE.Color(pal.legs),
+      };
+    }
     if (team === 0) {
       // BLUE — Atlas: modern NATO-ish olive with blue accents
       return {
@@ -199,6 +362,7 @@ export class Army {
     // Side A in rows near z=-40..-70
     this.spawnSide(0, nA, -1);
     this.spawnSide(1, nB, 1);
+    this.groundCache = null;
     // instanced meshes must only draw the number of live slots we use
     const used = this.units.length;
     for (const m of [this.bodies, this.heads, this.helmets, this.legsL, this.legsR, this.armsL, this.armsR, this.rifles]) {
@@ -207,19 +371,41 @@ export class Army {
     this.applyVisuals();
   }
 
+  /** cheap ground lookup during mass spawning */
+  groundCache: Map<number, number> | null = null;
+  groundAt(x: number, z: number): number {
+    // quantise to 2u cells; soldiers stand on the same ground anyway
+    const key = ((Math.round(x / 2) + 400) << 12) | (Math.round(z / 2) + 400);
+    const cache = this.groundCache;
+    if (!cache) return this.terrain.getHeight(x, z);
+    let h = cache.get(key);
+    if (h === undefined) {
+      h = this.terrain.getHeight(Math.round(x / 2) * 2, Math.round(z / 2) * 2);
+      cache.set(key, h);
+    }
+    return h;
+  }
+
   spawnSide(team: Team, n: number, dir: number) {
     const rng = this.rng;
-    const rows = Math.ceil(n / 34);
+    const fieldW = this.terrain.W;
+    const fieldD = this.terrain.D;
+    this.groundCache = new Map();
+    // formation frontage grows with the field width; extra men go into depth
+    const perRank = clamp(Math.round(fieldW / 2.6), 40, 120);
+    const rows = Math.ceil(n / perRank);
     const cols = Math.ceil(n / Math.max(1, rows));
+    const xStep = 2.6;
     let placed = 0;
     for (let r = 0; r < rows && placed < n; r++) {
       for (let c = 0; c < cols && placed < n; c++) {
         // Formation: wide line with some random jitter, closer to center for advanced
-        const x = (c - (cols - 1) / 2) * 2.7 + rng.range(-0.9, 0.9);
-        const z = dir * (26 + r * 3.4) + rng.range(-1.6, 1.6);
-        const xi = clamp(x, -125, 125);
-        const zi = clamp(z, -82, 82);
-        const y = this.terrain.getHeight(xi, zi);
+        const x = (c - (cols - 1) / 2) * xStep + rng.range(-0.9, 0.9);
+        const rowDepth = 3.1 * (fieldD / 170);
+        const z = dir * (this.terrain.trenchZ + r * rowDepth) + rng.range(-1.6, 1.6);
+        const xi = clamp(x, -fieldW / 2 + 6, fieldW / 2 - 6);
+        const zi = clamp(z, -fieldD / 2 + 5, fieldD / 2 - 5);
+        const y = this.groundAt(xi, zi);
         const u: Soldier = {
           team,
           x: xi,
@@ -258,12 +444,13 @@ export class Army {
 
   applyVisuals() {
     this.bodies.instanceMatrix.needsUpdate = true;
-    const A = this.uniformColor(0);
-    const B = this.uniformColor(1);
+    this.palA = this.uniformColor(0);
+    this.palB = this.uniformColor(1);
     const c = new THREE.Color();
+    const cached = this.cachedPal;
     for (let i = 0; i < this.units.length; i++) {
       const u = this.units[i];
-      const pal = u.team === 0 ? A : B;
+      const pal = u.team === 0 ? this.palA : this.palB;
       c.copy(pal.body).offsetHSL(0, 0, u.tint);
       this.bodies.setColorAt(i, c);
       this.helmets.setColorAt(i, c.copy(pal.helm).offsetHSL(0, 0, u.tint * 0.5));
@@ -271,6 +458,11 @@ export class Army {
       this.legsR.setColorAt(i, c.copy(pal.legs).offsetHSL(0, 0, u.tint));
       this.armsL.setColorAt(i, c.copy(pal.body).offsetHSL(0, 0, u.tint));
       this.armsR.setColorAt(i, c.copy(pal.body).offsetHSL(0, 0, u.tint));
+      cached[i] = {
+        body: new THREE.Color().copy(pal.body).offsetHSL(0, 0, u.tint),
+        helm: new THREE.Color().copy(pal.helm).offsetHSL(0, 0, u.tint * 0.5),
+        legs: new THREE.Color().copy(pal.legs).offsetHSL(0, 0, u.tint),
+      };
     }
     for (const m of [this.bodies, this.helmets, this.legsL, this.legsR, this.armsL, this.armsR]) {
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
@@ -280,18 +472,21 @@ export class Army {
   /* ---------------- SIMULATION ---------------- */
   update(dt: number, time: number) {
     if (this.paused) return;
+    this.timeRef = time;
     const units = this.units;
     const n = units.length;
-    // spatial grid for target finding
-    const cell = 12;
-    const gw = Math.ceil(280 / cell);
-    const gh = Math.ceil(200 / cell);
+    // spatial grid for target finding (bucketed rect covers the whole field)
+    const cell = this.gridCell;
+    const gw = this.gridW;
+    const gh = this.gridH;
+    const halfW = gw * cell / 2;
+    const halfH = gh * cell / 2;
     const grid = new Map<number, number[]>();
     for (let i = 0; i < n; i++) {
       const u = units[i];
       if (u.dead) continue;
-      const gx = Math.floor((u.x + 140) / cell);
-      const gz = Math.floor((u.z + 100) / cell);
+      const gx = clamp(Math.floor((u.x + halfW) / cell), 0, gw - 1);
+      const gz = clamp(Math.floor((u.z + halfH) / cell), 0, gh - 1);
       const key = gz * gw + gx;
       let arr = grid.get(key);
       if (!arr) {
@@ -309,8 +504,11 @@ export class Army {
     }
     this.moraleA = aliveA / Math.max(1, this.maxAliveA);
     this.moraleB = aliveB / Math.max(1, this.maxAliveB);
-    // Update teams
-    for (let i = 0; i < n; i++) {
+    // Update teams — heavy battles simulate half the soldiers per launch, alternating.
+    // At 30+ launches/sec every man still gets several decisions a second; CPU halves.
+    const parity = this.launchParity;
+    this.launchParity ^= 1;
+    for (let i = this.heavy ? parity : 0; i < n; i += this.heavy ? 2 : 1) {
       const u = units[i];
       if (u === this.playerOverride) continue;
       if (u.dead) {
@@ -327,12 +525,23 @@ export class Army {
         u.stateT = 0;
       }
       // find target (search nearby grid)
+      if (this.heavy && u.targetEnemy >= 0) {
+        const t = units[u.targetEnemy];
+        if (t && !t.dead && (u.seedOff % 2 === 0 ? true : true)) {
+          // heavy: never rescan while the current target is alive and close enough
+          const ddx = t.x - u.x, ddz = t.z - u.z;
+          if (ddx * ddx + ddz * ddz <= 4900) {
+            this.updateUnitAction(u, t, dt);
+            continue;
+          }
+        }
+      }
       let target = units[u.targetEnemy];
       if (!target || target.dead || Math.hypot(target.x - u.x, target.z - u.z) > 70) {
         target = undefined as any;
         u.targetEnemy = -1;
-        const gx = Math.floor((u.x + 140) / cell);
-        const gz = Math.floor((u.z + 100) / cell);
+        const gx = clamp(Math.floor((u.x + halfW) / cell), 0, gw - 1);
+        const gz = clamp(Math.floor((u.z + halfH) / cell), 0, gh - 1);
         let bestD = 999;
         let bestI = -1;
         for (let oz = -2; oz <= 2; oz++) {
@@ -358,7 +567,27 @@ export class Army {
           if (u.state === 'advance' && bestD < 400) u.state = 'fight';
         }
       }
-      const distToTarget = target ? Math.hypot(target.x - u.x, target.z - u.z) : 999;
+      this.updateUnitAction(u, target, dt);
+      // clamp bounds & terrain follow
+      u.x = clamp(u.x, -126, 126);
+      u.z = clamp(u.z, -83, 83);
+      u.y = this.terrain.getHeight(u.x, u.z);
+      // animation blending
+      const moving = Math.abs(u.vx) + Math.abs(u.vz) > 0.2;
+      u.anim = lerp(u.anim, moving ? 1 : 0, dt * 8);
+      u.walkPhase += (Math.abs(u.vx) + Math.abs(u.vz)) * dt * 4.2;
+    }
+
+    // remove dead bodies after a while (leave some)
+    this.updateTick++;
+    this.updateInstances(time);
+    this.updateFX(dt);
+  }
+
+  /** One soldier's state machine — kept out of update() so the heavy fast-path can reuse it. */
+  updateUnitAction(u: Soldier, target: Soldier | undefined, dt: number) {
+      const dxT = target ? target.x - u.x : 0, dzT = target ? target.z - u.z : 0;
+      const distToTarget = target ? Math.sqrt(dxT * dxT + dzT * dzT) : 999;
 
       // STATE MACHINE
       switch (u.state) {
@@ -367,7 +596,7 @@ export class Army {
           const dirZ = u.team === 0 ? 1 : -1;
           let tx = u.x, tz = u.z + dirZ * 8;
           if (target) {
-            const ang = Math.atan2(target.x - u.x, target.z - u.z);
+            const ang = Math.atan2(dxT, dzT);
             tx = u.x + Math.sin(ang) * 6;
             tz = u.z + Math.cos(ang) * 6;
           }
@@ -385,7 +614,7 @@ export class Army {
           u.heading = angleLerp(u.heading, want, dt * 6);
           // find cover: small step movement
           if (target) {
-            const side = Math.sin(time * 0.7 + u.seedOff) > 0 ? 1 : -1;
+            const side = Math.sin(this.timeRef * 0.7 + u.seedOff) > 0 ? 1 : -1;
             const strafe = Math.cos(want) * side;
             const strafeZ = -Math.sin(want) * side;
             const keep = distToTarget > 34 ? 1 : distToTarget < 18 ? -1 : 0;
@@ -405,7 +634,7 @@ export class Army {
               }
             }
             // tracer + flash
-            if (this.tracers.length < 200) {
+            if (this.tracers.length < (this.heavy ? 40 : 200)) {
               this.tracers.push({
                 from: new THREE.Vector3(u.x, u.y + 1.45, u.z),
                 to: new THREE.Vector3(target.x + this.rng.range(-0.5, 0.5), target.y + 1.1, target.z + this.rng.range(-0.5, 0.5)),
@@ -452,7 +681,7 @@ export class Army {
               if (target.hp <= 0 && !target.dead) this.kill(target, u);
             }
             this.addFlash(u);
-            if (this.tracers.length < 200) {
+            if (this.tracers.length < (this.heavy ? 40 : 200)) {
               this.tracers.push({
                 from: new THREE.Vector3(u.x, u.y + 1.45, u.z),
                 to: new THREE.Vector3(target.x, target.y + 1.1, target.z),
@@ -461,26 +690,13 @@ export class Army {
               });
             }
           }
-          if (u.stateT > 6 && morale > 0.5) {
+          if (u.stateT > 6 && (u.team === 0 ? this.moraleA : this.moraleB) > 0.5) {
             u.state = 'advance';
             u.stateT = 0;
           }
           break;
         }
       }
-      // clamp bounds & terrain follow
-      u.x = clamp(u.x, -126, 126);
-      u.z = clamp(u.z, -83, 83);
-      u.y = this.terrain.getHeight(u.x, u.z);
-      // animation blending
-      const moving = Math.abs(u.vx) + Math.abs(u.vz) > 0.2;
-      u.anim = lerp(u.anim, moving ? 1 : 0, dt * 8);
-      u.walkPhase += (Math.abs(u.vx) + Math.abs(u.vz)) * dt * 4.2;
-    }
-
-    // remove dead bodies after a while (leave some)
-    this.updateInstances(time);
-    this.updateFX(dt);
   }
 
   moveUnit(u: Soldier, tx: number, tz: number, speed: number, dt: number) {
@@ -528,9 +744,14 @@ export class Army {
     });
   }
 
+  /** heavy battles draw fewer separate parts: rifles are skipped entirely */
   updateInstances(time: number) {
     const units = this.units;
     const n = units.length;
+    // large armies: limb detail (legs/arms/rifle) refreshes every 2nd visual pass
+    const detail = this.visualEvery <= 1 || (this.updateTick % this.visualEvery) === 0;
+    const bodyOnly = this.visualEvery > 2;
+    void bodyOnly;
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const e = new THREE.Euler();
@@ -559,6 +780,14 @@ export class Army {
       scl.setScalar(1);
       m.compose(pos, q, scl);
       this.bodies.setMatrixAt(i, m);
+      if (!detail) {
+        // far LOD: limbs reuse the body transform, no extra matrix math
+        this.legsL.setMatrixAt(i, m);
+        this.legsR.setMatrixAt(i, m);
+        this.armsL.setMatrixAt(i, m);
+        this.armsR.setMatrixAt(i, m);
+        this.rifles.setMatrixAt(i, m);
+      }
       // head/helmet share transform with slight bob
       const bob = alive ? Math.abs(Math.sin(phase)) * 0.04 * walk : 0;
       pos.set(u.x + Math.sin(u.heading) * 0.02, bodyY + bob, u.z + Math.cos(u.heading) * 0.02);
@@ -573,6 +802,7 @@ export class Army {
       const lz = u.z - Math.sin(u.heading) * 0.1;
       const rx = u.x - Math.cos(u.heading) * 0.1;
       const rz = u.z + Math.sin(u.heading) * 0.1;
+      if (detail) {
       if (alive) {
         e.set(lean + step * 0.6, u.heading, 0);
         q.setFromEuler(e);
@@ -592,8 +822,10 @@ export class Army {
         this.legsL.setMatrixAt(i, m);
         this.legsR.setMatrixAt(i, m);
       }
+      }
       // arms / rifle when alive
       const shoulderY = bodyY + 1.22;
+      if (detail && !this.heavy) {
       if (alive) {
         const aimPitch = u.state === 'fight' ? -0.16 : u.state === 'advance' ? -0.24 : -0.1;
         // arms holding rifle toward heading
@@ -627,6 +859,7 @@ export class Army {
         m.compose(pos, q, scl);
         this.rifles.setMatrixAt(i, m);
       }
+      }
     }
     this.bodies.instanceMatrix.needsUpdate = true;
     this.heads.instanceMatrix.needsUpdate = true;
@@ -636,6 +869,7 @@ export class Army {
     this.armsL.instanceMatrix.needsUpdate = true;
     this.armsR.instanceMatrix.needsUpdate = true;
     this.rifles.instanceMatrix.needsUpdate = true;
+    this.visualTick++;
   }
 
   updateFX(dt: number) {

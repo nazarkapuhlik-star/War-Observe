@@ -1,0 +1,37 @@
+import { chromium } from 'playwright';
+const browser = await chromium.connectOverCDP('http://127.0.0.1:9335');
+const ctx = browser.contexts()[0];
+const page = await ctx.newPage();
+await page.goto('http://127.0.0.1:4173/index.html', { waitUntil: 'load' });
+await page.waitForTimeout(900);
+await page.evaluate(() => { document.querySelector('#btnStart')?.click(); });
+await page.waitForTimeout(500);
+const r = await page.evaluate(async () => {
+  const g = window.game;
+  g.startScenario('kursk1943');
+  const best = g.state.battles.filter(b => b.status !== 'resolved').sort((a, b) => (b.displayCount||0) - (a.displayCount||0))[0];
+  g.launchBattle(best);
+  await new Promise(r => setTimeout(r, 2200));
+  const sc = g.battleScene, a = sc.army;
+  const time = (fn, n = 2) => { const t = performance.now(); for (let i = 0; i < n; i++) fn(); return Math.round((performance.now() - t) / n); };
+  const R = () => sc.renderer.render(sc.scene, sc.camera);
+  const out = {};
+  out.units = a.units.length;
+  R(); // warm
+  out.base = time(R);
+  sc.composer = null; R();
+  out.noComposer = time(R);
+  sc.renderer.setPixelRatio(0.6); R();
+  out.pr06 = time(() => { sc.renderer.setPixelRatio(0.6); R(); });
+  sc.renderer.setPixelRatio(0.4);
+  out.pr04 = time(R);
+  sc.renderer.setPixelRatio(1);
+  const hide = (m) => { m.visible = false; };
+  hide(a.legsL); hide(a.legsR); hide(a.armsL); hide(a.armsR); hide(a.rifles); R();
+  out.noLimbs = time(R);
+  hide(a.heads); hide(a.helmets);
+  out.bodyOnly = time(R);
+  return out;
+});
+console.log(JSON.stringify(r));
+await page.close(); process.exit(0);

@@ -1,13 +1,26 @@
 import * as THREE from 'three';
 import { makeNoise, clamp, lerp, smoothstep, RNG } from '../util';
 
-// Battlefield is 260 x 170 world units. Side A spawns near -Z, side B near +Z.
-export const FIELD_W = 260;
-export const FIELD_D = 170;
+// Battlefield size is computed per battle from the number of soldiers:
+// ~260x170 for 2000 men, up to ~600x220 for 6000. Side A spawns near -Z, B near +Z.
+export const DEFAULT_FIELD_W = 260;
+export const DEFAULT_FIELD_D = 170;
 
 export interface TerrainCfg {
   seed: number;
   variant: number; // 0 fields, 1 forest, 2 urban, 3 steppe, 4 mountains
+  /** 0 open fields, 1 forest, 2 urban, 3 steppe, 4 mountains, 5 marsh, 6 hills */
+  features?: number;
+  /** battlefield width in world units (frontage) */
+  width?: number;
+  /** battlefield depth */
+  depth?: number;
+  /** ero style, affects props only */
+  era?: string;
+  /** density of hedgerows / bocage (Normandy) */
+  bocage?: boolean;
+  /** river across the field */
+  river?: boolean;
 }
 
 export interface TrenchPath {
@@ -27,34 +40,210 @@ export class Terrain {
   trenchPaths: TrenchPath[] = [];
   craters: { x: number; z: number; r: number }[] = [];
   villageZ = 0;
+  W: number;
+  D: number;
+  /** flat copy of the height grid for cache-friendly sampling */
+  heightsFlat = new Float32Array(0);
+  trenchZ = 26;
+  /** extra scenic features requested by the scenario */
+  roadZ = 0;
   // spatial helpers
   getHeight(x: number, z: number): number {
     // bilinear sample
-    const gx = ((x + FIELD_W / 2) / FIELD_W) * (this.res - 1);
-    const gz = ((z + FIELD_D / 2) / FIELD_D) * (this.res - 1);
+    const gx = ((x + this.W / 2) / this.W) * (this.res - 1);
+    const gz = ((z + this.D / 2) / this.D) * (this.res - 1);
+    const h = this.heights;
+    void h;
     const x0 = clamp(Math.floor(gx), 0, this.res - 1);
     const z0 = clamp(Math.floor(gz), 0, this.res - 1);
     const x1 = clamp(x0 + 1, 0, this.res - 1);
     const z1 = clamp(z0 + 1, 0, this.res - 1);
     const fx = gx - x0;
     const fz = gz - z0;
-    const h00 = this.heights[z0 * this.res + x0];
-    const h10 = this.heights[z0 * this.res + x1];
-    const h01 = this.heights[z1 * this.res + x0];
-    const h11 = this.heights[z1 * this.res + x1];
+    const hs = this.heightsFlat;
+    const r = this.res;
+    const h00 = hs[z0 * r + x0];
+    const h10 = hs[z0 * r + x1];
+    const h01 = hs[z1 * r + x0];
+    const h11 = hs[z1 * r + x1];
     return lerp(lerp(h00, h10, fx), lerp(h01, h11, fx), fz);
   }
 
   constructor(cfg: TerrainCfg) {
     this.cfg = cfg;
+    this.W = cfg.width ?? DEFAULT_FIELD_W;
+    this.D = cfg.depth ?? DEFAULT_FIELD_D;
+    this.trenchZ = Math.round(this.D * 0.152);
     this.rng = new RNG(cfg.seed ^ 0x51ab);
     this.noise = makeNoise(cfg.seed);
     this.heights = new Float32Array(this.res * this.res);
     this.generateHeight();
+    this.heightsFlat = this.heights.slice();
     this.makeCraters();
     this.buildMesh();
     this.buildTrenches();
     this.buildDetails();
+    this.buildRoadsAndRivers();
+  }
+
+  /** Roads, railway embankment, river — map-scale landscape features. */
+  buildRoadsAndRivers() {
+    const rng = this.rng;
+    const W = this.W, D = this.D;
+    // ---- dirt road along the valley (A rear -> village -> B rear)
+    const roadMat = new THREE.MeshStandardMaterial({ color: 0x4a4133, roughness: 1, transparent: true, opacity: 0.85 });
+    const roadPts: THREE.Vector3[] = [];
+    const N = 40;
+    for (let i = 0; i <= N; i++) {
+      const t = i / N;
+      const z = -D / 2 + 4 + t * (D - 8);
+      const x = Math.sin(t * 3.1) * 14 + (t - 0.5) * 6;
+      roadPts.push(new THREE.Vector3(x, this.getHeight(x, z) + 0.05, z));
+    }
+    this.addRibbon(roadPts, 2.6, roadMat);
+
+    // ---- railway embankment with sleepers, along one flank
+    if (this.cfg.features !== 5) {
+      const railX = W * 0.34;
+      const railPts: THREE.Vector3[] = [];
+      for (let i = 0; i <= N; i++) {
+        const t = i / N;
+        const z = -D / 2 + 5 + t * (D - 10);
+        const x = railX + Math.sin(t * 2.2) * 7;
+        railPts.push(new THREE.Vector3(x, this.getHeight(x, z) + 0.35, z));
+      }
+      const embankMat = new THREE.MeshStandardMaterial({ color: 0x3d3a31, roughness: 1 });
+      this.addRibbon(railPts, 3.2, embankMat, 0.0);
+      // rails
+      const railSteel = new THREE.MeshStandardMaterial({ color: 0x8a8f96, roughness: 0.4, metalness: 0.8 });
+      for (const off of [-0.72, 0.72]) {
+        const pts = railPts.map((p, i) => {
+          const prev = railPts[Math.max(0, i - 1)], next = railPts[Math.min(railPts.length - 1, i + 1)];
+          const dx = next.x - prev.x, dz = next.z - prev.z;
+          const l = Math.hypot(dx, dz) || 1;
+          return new THREE.Vector3(p.x - (dz / l) * off, p.y + 0.12, p.z + (dx / l) * off);
+        });
+        this.addRibbon(pts, 0.14, railSteel, 0.02);
+      }
+      // sleepers
+      const sleeperGeo = new THREE.BoxGeometry(2.0, 0.14, 0.34);
+      const sleeperMat = new THREE.MeshStandardMaterial({ color: 0x3a2c1e, roughness: 1 });
+      const sleepers = new THREE.InstancedMesh(sleeperGeo, sleeperMat, 220);
+      const mtx = new THREE.Matrix4();
+      const q = new THREE.Quaternion();
+      let si = 0;
+      for (let i = 0; i < railPts.length - 1 && si < 220; i++) {
+        const a = railPts[i], b = railPts[i + 1];
+        const steps = 3;
+        for (let k = 0; k < steps && si < 220; k++) {
+          const t = k / steps;
+          const x = lerp(a.x, b.x, t), z = lerp(a.z, b.z, t);
+          q.setFromEuler(new THREE.Euler(0, Math.atan2(b.x - a.x, b.z - a.z) + Math.PI / 2, 0));
+          mtx.compose(new THREE.Vector3(x, this.getHeight(x, z) + 0.4, z), q, new THREE.Vector3(1, 1, 1));
+          sleepers.setMatrixAt(si++, mtx);
+        }
+      }
+      sleepers.count = si;
+      sleepers.instanceMatrix.needsUpdate = true;
+      this.group.add(sleepers);
+      // telegraph poles along the railway
+      const poleMat = new THREE.MeshStandardMaterial({ color: 0x2e2419, roughness: 1 });
+      for (let i = 4; i < railPts.length; i += 8) {
+        const p = railPts[i];
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 6.4, 5), poleMat);
+        pole.position.set(p.x + 2.6, p.y + 2.6, p.z);
+        pole.castShadow = true;
+        this.group.add(pole);
+        const cross = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.12, 0.12), poleMat);
+        cross.position.set(p.x + 2.6, p.y + 5.5, p.z);
+        this.group.add(cross);
+      }
+    }
+
+    // ---- river with a crossing (canal / ford) when requested
+    if (this.cfg.river) {
+      const waterMat = new THREE.MeshStandardMaterial({
+        color: 0x2b4256, roughness: 0.25, metalness: 0.35, transparent: true, opacity: 0.88,
+      });
+      const riverPts: THREE.Vector3[] = [];
+      for (let i = 0; i <= 30; i++) {
+        const t = i / 30;
+        const x = -W / 2 + 4 + t * (W - 8);
+        const z = Math.sin(t * 3.4) * 9 + 2;
+        riverPts.push(new THREE.Vector3(x, this.getHeight(x, z) - 0.5, z));
+      }
+      this.addRibbon(riverPts, 7.5, waterMat, 0.0);
+      // wooden bridge in the middle
+      const bridgeMat = new THREE.MeshStandardMaterial({ color: 0x4a3a26, roughness: 0.95 });
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(9, 0.5, 5.4), bridgeMat);
+      deck.position.set(0, this.getHeight(0, 2) + 1.4, 2);
+      deck.castShadow = true;
+      this.group.add(deck);
+      for (const sx of [-3.4, 3.4]) {
+        for (const sz of [-1.8, 1.8]) {
+          const pile = new THREE.Mesh(new THREE.BoxGeometry(0.4, 4.2, 0.4), bridgeMat);
+          pile.position.set(sx, this.getHeight(0, 2) - 0.4, 2 + sz);
+          this.group.add(pile);
+        }
+      }
+    }
+
+    // ---- hedgerows (bocage, Normandy): dense earthen banks with bushes
+    if (this.cfg.bocage) {
+      const hedgeMat = new THREE.MeshStandardMaterial({ color: 0x27351c, roughness: 1 });
+      const bankGeo = new THREE.BoxGeometry(1, 0.9, 0.9);
+      const count = 130;
+      const banks = new THREE.InstancedMesh(bankGeo, hedgeMat, count);
+      banks.castShadow = true;
+      const mtx = new THREE.Matrix4();
+      const q = new THREE.Quaternion();
+      const e = new THREE.Euler();
+      let bi = 0;
+      for (let i = 0; i < count; i++) {
+        const horizontal = rng.chance(0.5);
+        const x = rng.range(-W / 2 + 12, W / 2 - 12);
+        const z = rng.range(-D / 2 + 10, D / 2 - 10);
+        if (Math.abs(z) < this.trenchZ + 6) continue;
+        const len = rng.range(14, 40);
+        e.set(0, horizontal ? 0 : Math.PI / 2, 0);
+        q.setFromEuler(e);
+        mtx.compose(new THREE.Vector3(x, this.getHeight(x, z) + 0.45, z), q, new THREE.Vector3(len, 1, 1));
+        banks.setMatrixAt(bi++, mtx);
+      }
+      banks.count = bi;
+      banks.instanceMatrix.needsUpdate = true;
+      this.group.add(banks);
+      void mtx;
+    }
+  }
+
+  /** Build a flat ribbon mesh along a polyline (roads, rivers, rails). */
+  addRibbon(points: THREE.Vector3[], width: number, mat: THREE.Material, lift = 0) {
+    const positions: number[] = [];
+    const indices: number[] = [];
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i];
+      const prev = points[Math.max(0, i - 1)];
+      const next = points[Math.min(points.length - 1, i + 1)];
+      const dx = next.x - prev.x, dz = next.z - prev.z;
+      const l = Math.hypot(dx, dz) || 1;
+      const nx = -dz / l, nz = dx / l;
+      for (const sgn of [-1, 1]) {
+        positions.push(p.x + nx * sgn * width * 0.5, p.y + lift, p.z + nz * sgn * width * 0.5);
+      }
+    }
+    for (let i = 0; i < points.length - 1; i++) {
+      const a = i * 2, b = i * 2 + 1, c = i * 2 + 2, d = i * 2 + 3;
+      indices.push(a, c, b, b, c, d);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    g.setIndex(indices);
+    g.computeVertexNormals();
+    const mesh = new THREE.Mesh(g, mat);
+    mesh.receiveShadow = true;
+    this.group.add(mesh);
+    return mesh;
   }
 
   sampleTerrain(x: number, z: number): number {
@@ -82,7 +271,7 @@ export class Terrain {
     // keep flat-ish center but with undulation
     void centerMask;
     // outer ring rises, creating natural border
-    const edge = Math.max(0, Math.abs(x) / (FIELD_W / 2) - 0.72) * 16 + Math.max(0, Math.abs(z) / (FIELD_D / 2) - 0.72) * 16;
+    const edge = Math.max(0, Math.abs(x) / (this.W / 2) - 0.72) * 16 + Math.max(0, Math.abs(z) / (this.D / 2) - 0.72) * 16;
     h += edge;
     return h;
   }
@@ -118,22 +307,22 @@ export class Terrain {
   generateHeight() {
     for (let z = 0; z < this.res; z++) {
       for (let x = 0; x < this.res; x++) {
-        const wx = (x / (this.res - 1)) * FIELD_W - FIELD_W / 2;
-        const wz = (z / (this.res - 1)) * FIELD_D - FIELD_D / 2;
+        const wx = (x / (this.res - 1)) * this.W - this.W / 2;
+        const wz = (z / (this.res - 1)) * this.D - this.D / 2;
         this.heights[z * this.res + x] = this.sampleTerrain(wx, wz);
       }
     }
   }
 
   buildMesh() {
-    const geo = new THREE.PlaneGeometry(FIELD_W, FIELD_D, this.res - 1, this.res - 1);
+    const geo = new THREE.PlaneGeometry(this.W, this.D, this.res - 1, this.res - 1);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i) + FIELD_W / 2;
-      const z = pos.getZ(i) + FIELD_D / 2;
-      const gx = Math.round((x / FIELD_W) * (this.res - 1));
-      const gz = Math.round((z / FIELD_D) * (this.res - 1));
+      const x = pos.getX(i) + this.W / 2;
+      const z = pos.getZ(i) + this.D / 2;
+      const gx = Math.round((x / this.W) * (this.res - 1));
+      const gz = Math.round((z / this.D) * (this.res - 1));
       pos.setY(i, this.heights[gz * this.res + gx]);
     }
     geo.computeVertexNormals();
@@ -284,6 +473,22 @@ export class Terrain {
           new THREE.Vector3(0.145, 0.125, 0.10),
           new THREE.Vector3(0.115, 0.10, 0.08),
         ];
+      case 5: // marsh
+        return [
+          new THREE.Vector3(0.085, 0.105, 0.075),
+          new THREE.Vector3(0.105, 0.12, 0.082),
+          new THREE.Vector3(0.135, 0.14, 0.10),
+          new THREE.Vector3(0.105, 0.098, 0.072),
+          new THREE.Vector3(0.08, 0.085, 0.06),
+        ];
+      case 6: // hills
+        return [
+          new THREE.Vector3(0.115, 0.13, 0.07),
+          new THREE.Vector3(0.15, 0.16, 0.085),
+          new THREE.Vector3(0.20, 0.20, 0.13),
+          new THREE.Vector3(0.14, 0.115, 0.075),
+          new THREE.Vector3(0.105, 0.09, 0.062),
+        ];
       default: // fields
         return [
           new THREE.Vector3(0.125, 0.155, 0.072),
@@ -304,7 +509,7 @@ export class Terrain {
       const N = 26;
       for (let i = 0; i <= N; i++) {
         const u = i / N;
-        const x = -118 + u * 236;
+        const x = -this.W / 2 + 6 + u * (this.W - 12);
         // zigzag offset + front bulge near center
         const zig = (i % 2 === 0 ? 1 : -1) * 2.6;
         const bulge = Math.exp(-Math.pow((x + 4) / 42, 2)) * 10 * (side === 'A' ? 1 : -1);
@@ -314,22 +519,22 @@ export class Terrain {
       return pts;
     };
     // side A frontline at z=-26, but bulges toward center near village
-    const lineA = makeLine(-28, 'A', 1.8);
-    const lineB = makeLine(26, 'B', 1.8);
+    const lineA = makeLine(-this.trenchZ, 'A', 1.8);
+    const lineB = makeLine(this.trenchZ - 2, 'B', 1.8);
     this.trenchPaths.push({ pts: lineA, side: 'A', depth: 1.7 });
     this.trenchPaths.push({ pts: lineB, side: 'B', depth: 1.7 });
     // support trenches
-    const supA = makeLine(-76, 'A', 1.5).map((p) => new THREE.Vector2(p.x, p.y - 4));
-    const supB = makeLine(74, 'B', 1.5).map((p) => new THREE.Vector2(p.x, p.y + 4));
+    const supA = makeLine(-this.D * 0.44, 'A', 1.5).map((p) => new THREE.Vector2(p.x, p.y - 4));
+    const supB = makeLine(this.D * 0.43, 'B', 1.5).map((p) => new THREE.Vector2(p.x, p.y + 4));
     this.trenchPaths.push({ pts: supA, side: 'A', depth: 1.3 });
     this.trenchPaths.push({ pts: supB, side: 'B', depth: 1.3 });
     // communication trenches (perpendicular)
     for (let k = -3; k <= 3; k++) {
       if (Math.abs(k) === 2) continue;
-      const x = k * 30 + rng.range(-8, 8);
-      const zNear = sideZA(-28, x) - 2, zFar = -74;
+      const x = (k / 3) * (this.W * 0.42) + rng.range(-8, 8);
+      const zNear = sideZA(-this.trenchZ, x) - 2, zFar = -this.D * 0.43;
       this.trenchPaths.push({ pts: [new THREE.Vector2(x, zNear), new THREE.Vector2(x + rng.range(-4, 4), (zNear + zFar) / 2), new THREE.Vector2(x, zFar)], side: 'A', depth: 1.2 });
-      const zNearB = 26 + 2, zFarB = 74;
+      const zNearB = this.trenchZ + 2, zFarB = this.D * 0.43;
       this.trenchPaths.push({ pts: [new THREE.Vector2(x + 8, zNearB), new THREE.Vector2(x + 8 + rng.range(-4, 4), (zNearB + zFarB) / 2), new THREE.Vector2(x + 8, zFarB)], side: 'B', depth: 1.2 });
     }
     // Geometry for trenches: dark ribbon on terrain + sandbag walls as instanced boxes later.
@@ -428,8 +633,8 @@ export class Terrain {
     const mtx = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     for (let i = 0; i < rockCount; i++) {
-      const x = rng.range(-FIELD_W / 2 + 6, FIELD_W / 2 - 6);
-      const z = rng.range(-FIELD_D / 2 + 6, FIELD_D / 2 - 6);
+      const x = rng.range(-this.W / 2 + 6, this.W / 2 - 6);
+      const z = rng.range(-this.D / 2 + 6, this.D / 2 - 6);
       const s = rng.range(0.3, variant === 4 ? 2.4 : 1.1);
       const y = this.getHeight(x, z);
       q.setFromEuler(new THREE.Euler(rng.range(0, 3), rng.range(0, 3), rng.range(0, 3)));
@@ -492,10 +697,10 @@ export class Terrain {
     const color = new THREE.Color();
     let crownI = 0;
     for (let i = 0; i < count; i++) {
-      let x = rng.range(-FIELD_W / 2 + 4, FIELD_W / 2 - 4);
-      let z = rng.range(-FIELD_D / 2 + 4, FIELD_D / 2 - 4);
+      let x = rng.range(-this.W / 2 + 4, this.W / 2 - 4);
+      let z = rng.range(-this.D / 2 + 4, this.D / 2 - 4);
       // keep center strip more open but not empty
-      if (Math.abs(z) < 16 && rng.chance(0.75)) z = Math.sign(z || 1) * rng.range(16, FIELD_D / 2 - 4);
+      if (Math.abs(z) < 16 && rng.chance(0.75)) z = Math.sign(z || 1) * rng.range(16, this.D / 2 - 4);
       // avoid trenches/village
       if (Math.abs(x) < 20 && Math.abs(z) < 14) continue;
       const s = rng.range(0.7, 1.3) * scale;
@@ -527,8 +732,8 @@ export class Terrain {
     const q = new THREE.Quaternion();
     const color = new THREE.Color();
     for (let i = 0; i < count; i++) {
-      const x = this.rng.range(-FIELD_W / 2 + 2, FIELD_W / 2 - 2);
-      const z = this.rng.range(-FIELD_D / 2 + 2, FIELD_D / 2 - 2);
+      const x = this.rng.range(-this.W / 2 + 2, this.W / 2 - 2);
+      const z = this.rng.range(-this.D / 2 + 2, this.D / 2 - 2);
       const y = this.getHeight(x, z);
       q.setFromEuler(new THREE.Euler(0, this.rng.range(0, 6.28), 0));
       mtx.compose(new THREE.Vector3(x, y, z), q, new THREE.Vector3(this.rng.range(0.6, 1.6), this.rng.range(0.6, 1.4), 1));

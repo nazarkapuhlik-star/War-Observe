@@ -1,0 +1,11 @@
+import puppeteer from 'puppeteer-core';
+const browser = await puppeteer.connect({ browserURL: 'http://127.0.0.1:9335', defaultViewport: null, protocolTimeout: 120000 });
+const page = (await browser.pages())[0] || await browser.newPage();
+const logs = [];
+page.on('pageerror', (e) => logs.push('PAGEERROR: ' + e.message.slice(0, 400)));
+page.on('console', (m) => logs.push(m.type().slice(0,3) + ': ' + m.text().slice(0, 300)));
+await page.goto('file:///home/user/War-Observe/dist-single/index.html', { waitUntil: 'load', timeout: 45000 });
+await new Promise((r) => setTimeout(r, 2500));
+const st = await page.evaluate(() => ({ game: typeof window.game, boot: !!document.querySelector('.boot'), body: document.body.innerText.slice(0, 160) }));
+console.log(JSON.stringify({ st, logs: logs.slice(0, 8) }, null, 1));
+await page.close(); process.exit(0);
