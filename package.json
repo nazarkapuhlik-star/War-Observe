@@ -1,7 +1,7 @@
 {
   "name": "war-observe",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "description": "WAR OBSERVE — симулятор наблюдения за войной: карта фронтов, битвы, 3D-сражения и режим солдата",
   "scripts": {
