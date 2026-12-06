@@ -48,13 +48,14 @@
 
 | Платформа | Файл | Установка |
 | --- | --- | --- |
+| **Любая ОС** | `war-observe-<v>-windows.zip` / `-web.zip` | распаковать → **двойной клик по `WAR-OBSERVE.html`** |
 | Linux | `war-observe-<v>-linux-x64` | `chmod +x` и запустить — игра встроена |
 | Debian/Ubuntu | `war_observe_<v>_amd64.deb` | `sudo dpkg -i …` → ярлык в меню |
-| Windows | `war-observe-<v>-windows.zip` | `install-windows.bat` → ярлык в «Пуске» |
-| Любая ОС | `war-observe-<v>-web.zip` | `start.sh` / `start-windows.bat` |
+| Windows | см. zip выше | `install-windows.bat` → ярлык в «Пуске» |
 
-Игра работает офлайн. Нужен браузер с WebGL 2 и `python3` (или Node.js)
-для локального мини-сервера — подробности в [RELEASE_NOTES.md](RELEASE_NOTES.md).
+`WAR-OBSERVE.html` — самодостаточный файл (~1 МБ): запускается двойным кликом
+без сервера и интернета. Нужен только браузер с WebGL 2.
+Подробности — в [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
 ### Из исходников
 
@@ -64,7 +65,7 @@ npm run dev        # http://localhost:5173
 npm run build      # production-сборка в dist/
 npm run preview    # предпросмотр сборки
 npm run typecheck  # tsc --noEmit
-npm run package    # установщики в release/
+npm run package    # установщики в release/ (обе сборки: dist/ и dist-single/)
 npm run release    # package + GitHub Release
 ```
 

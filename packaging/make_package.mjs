@@ -21,6 +21,7 @@ import { execFileSync } from 'node:child_process';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const DIST = path.join(ROOT, 'dist');
+const SINGLE = path.join(ROOT, 'dist-single');
 const REL = path.join(ROOT, 'release');
 const PKG = path.join(ROOT, 'packaging');
 const args = process.argv.slice(2);
@@ -60,7 +61,7 @@ export function makeZip(files) {
     chunks.push(local, nameBuf, data);
     const c = Buffer.alloc(46);
     c.writeUInt32LE(0x02014b50, 0);
-    c.writeUInt16LE(0x031e, 4);
+    c.writeUInt16LE((3 << 8) | 30, 4); // made by: Unix, spec 3.0
     c.writeUInt16LE(20, 6);
     c.writeUInt16LE(0x0800, 8);
     c.writeUInt16LE(0, 10);
@@ -75,7 +76,8 @@ export function makeZip(files) {
     c.writeUInt16LE(0, 32);
     c.writeUInt16LE(0, 34);
     c.writeUInt16LE(0, 36);
-    c.writeUInt32LE(0, 38);
+    const mode = name.endsWith('.sh') || name.endsWith('.bat') || name.endsWith('.command') ? 0o755 : 0o644;
+    c.writeUInt32LE(((mode << 16) >>> 0) | 0, 38);
     c.writeUInt32LE(offset, 42);
     central.push(c, nameBuf);
     offset += local.length + nameBuf.length + data.length;
@@ -113,15 +115,28 @@ function walk(dir, base = dir, out = []) {
 }
 
 // ---------------------------------------------------------------- build dist
+function runBuild(single) {
+  const env = { ...process.env };
+  if (single) env.SINGLE_FILE = '1';
+  log(single ? 'building single-file bundle (dist-single/)' : 'building web bundle (dist/)');
+  execFileSync('npx', ['vite', 'build'], { cwd: ROOT, stdio: 'inherit', env });
+}
+
 function ensureDist() {
   const idx = path.join(DIST, 'index.html');
-  if (!fs.existsSync(idx)) {
-    log('dist/ missing → running vite build');
-    execFileSync('npx', ['vite', 'build'], { cwd: ROOT, stdio: 'inherit' });
-  }
+  if (!fs.existsSync(idx)) runBuild(false);
   const files = walk(DIST).map(([name, p]) => [name, fs.readFileSync(p)]);
   log(`dist: ${files.length} files, ${(files.reduce((s, [, d]) => s + d.length, 0) / 1024).toFixed(0)} KiB`);
   return files;
+}
+
+/** The one-file build: a single index.html that runs from file:// by double click. */
+function ensureSingle() {
+  const idx = path.join(SINGLE, 'index.html');
+  if (!fs.existsSync(idx)) runBuild(true);
+  const html = fs.readFileSync(idx);
+  log(`dist-single: index.html ${(html.length / 1024).toFixed(0)} KiB (self-contained)`);
+  return html;
 }
 
 // --------------------------------------------------------------------- assets
@@ -182,40 +197,43 @@ function makePngIcon() {
 }
 
 // ------------------------------------------------------------------ artifacts
-function buildWebZip(files) {
+function buildWebZip(files, single) {
   const readme = `WAR OBSERVE — Операция «МЕРИДИАН» ${VERSION}
 
-Это офлайновая сборка игры (все ресурсы внутри, интернет не нужен).
+САМЫЙ ПРОСТОЙ СПОСОБ ЗАПУСТИТЬ:
+  Откройте файл WAR-OBSERVE.html двойным кликом.
+  Игра запустится прямо в браузере, интернет и сервер не нужны.
 
-ВАЖНО: браузеры не дают запускать ES-модули с file://.
-Откройте папку в терминале и выполните любой из вариантов:
+Если браузер не открывает — используйте сборку в папке app/ и один из скриптов:
 
-  python3 -m http.server 8080
-  npx serve .
-  php -S localhost:8080
+  start.sh              Linux/macOS: поднимет локальный сервер и откроет браузер
+  start-windows.bat     Windows: то же самое
+  python3 -m http.server 8080   вручную, затем http://localhost:8080
 
-затем откройте http://localhost:8080
-
-Windows: двойной клик по start-windows.bat
-Linux/macOS: ./start.sh
+Требуется браузер с WebGL 2 (Chrome, Edge, Firefox, Safari).
 `;
   const extra = [
+    ['WAR-OBSERVE.html', single],
     ['README.txt', Buffer.from('\ufeff' + readme, 'utf8')],
     ['start.sh', Buffer.from('#!/bin/sh\ncd "$(dirname "$0")"\nPORT="${PORT:-8080}"\necho "WAR OBSERVE → http://localhost:$PORT"\n(python3 -m http.server "$PORT" 2>/dev/null || npx serve -l "$PORT") &\nsleep 1\n(command -v xdg-open >/dev/null && xdg-open "http://localhost:$PORT") || (command -v open >/dev/null && open "http://localhost:$PORT")\nwait\n', 'utf8')],
-    ['start-windows.bat', Buffer.from('@echo off\r\ncd /d "%~dp0"\r\nstart "" http://localhost:8080\r\npython -m http.server 8080 2>nul || npx serve -l 8080\r\n', 'utf8')],
+    ['start-windows.bat', Buffer.from('@echo off\r\ncd /d "%~dp0"\r\nset PORT=8080\r\nstart "" http://localhost:%PORT%\r\npython -m http.server %PORT% 2>nul || npx serve -l %PORT%\r\n', 'utf8')],
   ];
-  const zip = makeZip([...files, ...extra]);
+  const appFiles = files.map(([name, data]) => [`app/${name}`, data]);
+  const zip = makeZip([
+    ...extra,
+    ...appFiles,
+  ]);
   const out = path.join(REL, `${APP}-${VERSION}-web.zip`);
   fs.writeFileSync(out, zip);
   log(`web zip → ${path.relative(ROOT, out)} (${(zip.length / 1024).toFixed(0)} KiB)`);
   return out;
 }
 
-function buildLinuxBinary(files) {
+function buildLinuxBinary(files, single) {
   const exe = path.join(REL, `${APP}-${VERSION}-linux-x64`);
   const bin = path.join('/tmp', `warobserve-launcher-${process.pid}`);
   execFileSync('gcc', ['-O2', '-s', '-o', bin, path.join(PKG, 'launcher.c')], { stdio: 'inherit' });
-  const payloadZip = makeZip(files);
+  const payloadZip = makeZip([['index.html', single]]);
   const lenBuf = Buffer.alloc(8);
   lenBuf.writeBigUInt64LE(BigInt(payloadZip.length), 0);
   const magic = Buffer.alloc(16);
@@ -249,7 +267,7 @@ function writeAr(entries, out) {
   return buf;
 }
 
-function buildDeb(files, pngIcon) {
+function buildDeb(files, single, pngIcon) {
   const control = `Package: war-observe
 Version: ${VERSION}
 Section: games
@@ -280,6 +298,7 @@ StartupWMClass=war-observe
 
   const dataEntries = [];
   for (const [name, data] of files) dataEntries.push({ name: `./opt/war-observe/app/${name}`, data });
+  dataEntries.push({ name: './opt/war-observe/WAR-OBSERVE.html', data: single });
   dataEntries.push({ name: './opt/war-observe/war-observe', data: launcher, mode: 0o100755 });
   dataEntries.push({ name: './usr/share/applications/war-observe.desktop', data: Buffer.from(desktop) });
   dataEntries.push({ name: './usr/share/icons/hicolor/64x64/apps/war-observe.png', data: pngIcon });
@@ -330,7 +349,7 @@ StartupWMClass=war-observe
   return debPath;
 }
 
-function buildWindowsInstaller(files) {
+function buildWindowsInstaller(files, single) {
   // Windows: a normal zip with a real install script (PowerShell is built in).
   // install-windows.bat copies the game to %LOCALAPPDATA%\WarObserve and creates
   // a Start-menu shortcut; start-windows.bat just runs it.
@@ -370,6 +389,7 @@ function buildWindowsInstaller(files) {
   ].map(s => s.replace(/\\u([0-9a-f]{4})/g, (m, h) => JSON.parse('"\\u' + h + '"'))).join('\r\n');
 
   const extra = [
+    ['WAR-OBSERVE.html', single],
     ['install-windows.bat', Buffer.from(
       '@echo off\r\ncd /d "%~dp0"\r\npowershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install-windows.ps1"\r\npause\r\n', 'utf8')],
     ['install-windows.ps1', Buffer.from('\ufeff' + installPs, 'utf8')],
@@ -387,12 +407,13 @@ function buildWindowsInstaller(files) {
 // ------------------------------------------------------------------------ run
 fs.mkdirSync(REL, { recursive: true });
 const files = ensureDist();
+const single = ensureSingle();
 const icon = makePngIcon();
 const artifacts = [
-  buildWebZip(files),
-  buildLinuxBinary(files),
-  buildDeb(files, icon),
-  buildWindowsInstaller(files),
+  buildWebZip(files, single),
+  buildLinuxBinary(files, single),
+  buildDeb(files, single, icon),
+  buildWindowsInstaller(files, single),
 ];
 const sums = artifacts.map((a) => `${sha256(fs.readFileSync(a))}  ${path.basename(a)}`).join('\n') + '\n';
 fs.writeFileSync(path.join(REL, 'checksums.txt'), sums);
