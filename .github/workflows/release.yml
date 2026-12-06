@@ -45,7 +45,9 @@ jobs:
       - name: Build installers
         run: |
           VERSION="${{ inputs.version }}"
-          if [ -z "$VERSION" ]; then VERSION="${GITHUB_REF_NAME#v}"; fi
+          if [ -z "$VERSION" ]; then
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then VERSION="${GITHUB_REF_NAME#v}"; else VERSION=$(node -p "require('./package.json').version"); fi
+          fi
           echo "Building version $VERSION"
           node packaging/make_package.mjs --version "$VERSION"
           ls -la release
@@ -62,7 +64,9 @@ jobs:
         run: |
           set -e
           VERSION="${{ inputs.version }}"
-          if [ -z "$VERSION" ]; then VERSION="${GITHUB_REF_NAME#v}"; fi
+          if [ -z "$VERSION" ]; then
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then VERSION="${GITHUB_REF_NAME#v}"; else VERSION=$(node -p "require('./package.json').version"); fi
+          fi
           echo "== single-file build =="
           test -f dist-single/index.html
           ! grep -q 'type="module"' dist-single/index.html
