@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - 'v*'
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       version:
@@ -104,6 +106,8 @@ jobs:
           TAG="v$VERSION"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release/* --clobber
+            # keep the body/title in sync with RELEASE_NOTES.md on every update
+            gh release edit "$TAG" --title "WAR OBSERVE $TAG" --notes-file RELEASE_NOTES.md
           else
             gh release create "$TAG" release/* \
               --title "WAR OBSERVE $TAG — Операция «МЕРИДИАН»" \
