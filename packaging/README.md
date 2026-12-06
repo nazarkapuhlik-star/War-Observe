@@ -6,6 +6,17 @@ npm run package         # все артефакты в release/
 npm run release         # package + публикация GitHub Release v<version>
 ```
 
+## Две сборки
+
+| Команда | Результат | Зачем |
+| --- | --- | --- |
+| `npx vite build` | `dist/` | обычная сборка для сервера/лаунчера |
+| `SINGLE_FILE=1 npx vite build` | `dist-single/index.html` | **один самодостаточный HTML** (~1 МБ): JS и CSS инлайнятся, формат — classic IIFE |
+
+`dist-single/index.html` запускается **двойным кликом с file://** — без сервера,
+без CORS, без сетевых запросов. Именно он кладётся в архивы как
+`WAR-OBSERVE.html` и встраивается в Linux-бинарник.
+
 ## Что получается в `release/`
 
 | Файл | Что это | Требования |

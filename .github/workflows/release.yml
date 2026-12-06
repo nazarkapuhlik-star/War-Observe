@@ -37,6 +37,9 @@ jobs:
       - name: Build web bundle
         run: npm run build
 
+      - name: Build single-file bundle
+        run: SINGLE_FILE=1 npx vite build
+
       - name: Build installers
         run: |
           VERSION="${{ inputs.version }}"
@@ -58,12 +61,25 @@ jobs:
           set -e
           VERSION="${{ inputs.version }}"
           if [ -z "$VERSION" ]; then VERSION="${GITHUB_REF_NAME#v}"; fi
-          echo "== zip integrity =="
+          echo "== single-file build =="
+          test -f dist-single/index.html
+          ! grep -q 'type="module"' dist-single/index.html
+          ! grep -q 'src="./' dist-single/index.html
+
+          echo "== zip integrity + permissions =="
           unzip -t "release/war-observe-$VERSION-web.zip"
           unzip -t "release/war-observe-$VERSION-windows.zip"
+          rm -rf /tmp/zt && mkdir -p /tmp/zt
+          unzip -q "release/war-observe-$VERSION-windows.zip" -d /tmp/zt
+          test -f /tmp/zt/WAR-OBSERVE.html
+          test -r /tmp/zt/WAR-OBSERVE.html          # must not be 000 after unzip
+          test -s /tmp/zt/WAR-OBSERVE.html
+
           echo "== deb integrity =="
           dpkg-deb --info "release/war_observe_${VERSION}_amd64.deb"
-          dpkg-deb --contents "release/war_observe_${VERSION}_amd64.deb" | head -20
+          dpkg-deb --contents "release/war_observe_${VERSION}_amd64.deb" | grep -q 'WAR-OBSERVE.html'
+          dpkg-deb --contents "release/war_observe_${VERSION}_amd64.deb" | grep -q 'war-observe$'
+
           echo "== linux launcher starts and serves the game =="
           chmod +x "release/war-observe-$VERSION-linux-x64"
           BROWSER=true "./release/war-observe-$VERSION-linux-x64" > /tmp/launcher.log 2>&1 &
@@ -72,9 +88,11 @@ jobs:
           PORT=$(grep -o '127\.0\.0\.1:[0-9]*' /tmp/launcher.log | head -1 | cut -d: -f2)
           test -n "$PORT"
           curl -fsS "http://127.0.0.1:$PORT/index.html" | grep -q 'WAR OBSERVE'
-          ASSET=$(curl -fsS "http://127.0.0.1:$PORT/index.html" | grep -o 'assets/[^"]*\.js' | head -1)
-          curl -fsS -o /dev/null "http://127.0.0.1:$PORT/$ASSET"
+          curl -fsS -o /dev/null "http://127.0.0.1:$PORT/index.html"
           echo "launcher OK on port $PORT"
+
+          echo "== checksums =="
+          (cd release && sha256sum -c checksums.txt)
 
       - name: Create / update release
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
