@@ -1,5 +1,9 @@
 import { RNG, clamp, lerp, weightedPick } from '../util';
 import { COUNTRY_BY_CODE, country } from './world';
+import {
+  Scenario, ScenarioCity, ScenarioFaction, SCENARIOS, scenarioById, Era,
+  ERA_PALETTE, battlefieldWidth, battleDisplayCount,
+} from './scenarios';
 
 export type Side = 'A' | 'B';
 export type FrontStatus = 'stable' | 'advancing' | 'retreating' | 'critical';
@@ -64,6 +68,11 @@ export interface Battle {
   status: 'pending' | 'resolving' | 'resolved';
   result?: BattleResult;
   isPlayer?: boolean;
+  /* ----- v2 battle presentation ----- */
+  era?: Era;
+  displayCount?: number;
+  fieldWidth?: number;
+  terrainKind?: 'open' | 'forest' | 'urban' | 'steppe' | 'mountains' | 'marsh' | 'hills' | 'bocage' | 'river';
 }
 
 export interface BattleOutcome {
@@ -85,6 +94,42 @@ export interface BattleResult {
   playerName?: string;
 }
 
+export interface CityState {
+  id: string;
+  name: string;
+  at: [number, number];
+  level: 1 | 2 | 3;
+  owner: Side;
+  /** 0..1 share controlled by side A (front line can pass through a city) */
+  control: number;
+}
+
+export interface RailLine {
+  a: [number, number];
+  b: [number, number];
+  from: string;
+  to: string;
+  /** 0..1 — how much is under side A control */
+  control: number;
+}
+
+export interface Division {
+  id: string;
+  name: string;
+  side: Side;
+  country: string;
+  /** map position (% coords) */
+  x: number;
+  y: number;
+  strength: number;
+  maxStrength: number;
+  frontId: string;
+  type: 'infantry' | 'armor' | 'motorized' | 'artillery';
+  /** interpolation target for movement drawing */
+  tx: number;
+  ty: number;
+}
+
 export interface GameState {
   seed: number;
   hours: number; // elapsed game hours
@@ -100,6 +145,20 @@ export interface GameState {
   casualtiesByCode: Record<string, number>;
   day: number;
   scored: { A: number; B: number };
+  /* ----- v2 ----- */
+  scenarioId: string;
+  scenarioName: string;
+  scenarioYear: number;
+  era: Era;
+  cities: CityState[];
+  rail: RailLine[];
+  divisions: Division[];
+  /** world war not started yet — the player picks the aggressor */
+  peaceful: boolean;
+  maxPerSide: number;
+  battleScale: number;
+  /** ISO date the scenario starts on (for the HUD clock) */
+  startDate: string;
 }
 
 export interface NewsItem {
@@ -349,14 +408,56 @@ export const FRONT_DEFS: FrontDef[] = [
 ];
 
 /* ---------------------- INITIALIZATION ---------------------- */
-export function createInitialState(seed = 2027): GameState {
-  const rng = new RNG(seed);
+
+/** Resolve scenario fronts; the fictional one reuses the classic FRONT_DEFS. */
+function scenarioFronts(sc: Scenario): ScenarioFrontLike[] {
+  if (sc.fronts.length) return sc.fronts;
+  // "meridian" — map the original FRONT_DEFS into scenario shape
+  return FRONT_DEFS.map((d) => ({
+    id: d.id,
+    name: d.name,
+    area: d.area,
+    sides: d.sides,
+    lines: d.lines,
+    battles: d.battles,
+  }));
+}
+
+interface ScenarioFrontLike {
+  id: string;
+  name: string;
+  area: string;
+  sides: [string, string];
+  lines: [number, number][];
+  battles: { name: string; at: [number, number]; w?: number }[];
+}
+
+export function createInitialState(seed = 2027, scenarioId = 'meridian'): GameState {
+  const sc = scenarioById(scenarioId);
+  const rng = new RNG(seed ^ (sc.year * 31));
   const hours = 0;
-  const factions = [FACTION_BLUE, FACTION_RED];
   const fronts: Front[] = [];
   const battles: Battle[] = [];
+  const defs = scenarioFronts(sc);
 
-  for (const def of FRONT_DEFS) {
+  const factions: Faction[] = [
+    {
+      ...FACTION_BLUE,
+      name: sc.factions.A.name,
+      short: sc.factions.A.short,
+      countries: sc.factions.A.countries,
+      color: sc.factions.A.color,
+    },
+    {
+      ...FACTION_RED,
+      name: sc.factions.B.name,
+      short: sc.factions.B.short,
+      countries: sc.factions.B.countries,
+      color: sc.factions.B.color,
+    },
+  ];
+
+  for (const def of defs) {
     const a = geoToPct(...def.lines[0]);
     const b = geoToPct(...def.lines[def.lines.length - 1]);
     const segments: FrontSegment[] = [];
@@ -377,11 +478,12 @@ export function createInitialState(seed = 2027): GameState {
         losses: { A: 0, B: 0 },
         status: rng.next() < 0.25 ? 'advancing' : rng.next() < 0.25 ? 'critical' : 'stable',
         push: rng.range(-0.2, 0.2),
-        active: rng.next() < 0.55,
+        // peaceful start: nobody is fighting yet
+        active: sc.peaceful ? false : rng.next() < 0.55,
       });
     }
-    const totalA = segments.reduce((s, x) => s + x.forces.A, 0);
-    const totalB = segments.reduce((s, x) => s + x.forces.B, 0);
+    const totalA = segments.reduce((s2, x) => s2 + x.forces.A, 0);
+    const totalB = segments.reduce((s2, x) => s2 + x.forces.B, 0);
     const f: Front = {
       id: def.id,
       name: def.name,
@@ -392,18 +494,19 @@ export function createInitialState(seed = 2027): GameState {
       anchorA: a,
       anchorB: b,
       personnel: { A: Math.round(totalA * 2.4), B: Math.round(totalB * 2.4) },
-      intensity: rng.range(0.3, 0.9),
+      intensity: sc.peaceful ? 0.05 : rng.range(0.3, 0.9),
       startedHours: 0,
-      fronts: def.battles.map((b) => b.name),
+      fronts: def.battles.map((bd) => bd.name),
       frontLine: def.area,
       namegen: [def.battles[0]?.name || def.area, def.battles[1]?.name || def.area],
     };
     fronts.push(f);
 
-    // initial battles: ~2 per front
+    if (sc.peaceful) continue; // no battles until the player starts the war
+
     const count = rng.int(1, 2);
-    const defs = rng.shuffle([...def.battles]).slice(0, count);
-    for (const bd of defs) {
+    const picked = rng.shuffle([...def.battles]).slice(0, count);
+    for (const bd of picked) {
       const forces = {
         A: Math.round(rng.range(9000, 28000) * (bd.w ?? 1)),
         B: Math.round(rng.range(9000, 28000) * (bd.w ?? 1)),
@@ -431,7 +534,69 @@ export function createInitialState(seed = 2027): GameState {
         seed: Math.floor(rng.next() * 1e9),
         startedHours: -rng.range(2, 20),
         status: 'pending',
+        ...battlePresentation(sc, forces),
       });
+    }
+  }
+
+  /* ---------- cities ---------- */
+  const cities: CityState[] = sc.cities.map((c, i) => {
+    // a city sits on one side of the front line depending on the nearest sector push
+    const control = 0.5 + rng.range(-0.35, 0.35);
+    return {
+      id: `c${i}`,
+      name: c.name,
+      at: c.at,
+      level: (c.level ?? 2) as 1 | 2 | 3,
+      owner: control > 0.5 ? 'A' : 'B',
+      control: clamp(control, 0, 1),
+    };
+  });
+
+  /* ---------- railways ---------- */
+  const rail: RailLine[] = (sc.rail || [])
+    .map(([i, j]) => {
+      const from = cities[i], to = cities[j];
+      if (!from || !to) return null;
+      return {
+        from: from.name,
+        to: to.name,
+        a: from.at,
+        b: to.at,
+        control: clamp((from.control + to.control) / 2, 0, 1),
+      };
+    })
+    .filter(Boolean) as RailLine[];
+
+  /* ---------- divisions on the map ---------- */
+  const divisions: Division[] = [];
+  const types: Division['type'][] = ['infantry', 'infantry', 'infantry', 'armor', 'motorized', 'artillery'];
+  for (const f of fronts) {
+    const nDiv = sc.peaceful ? 2 : 3;
+    for (let k = 0; k < nDiv; k++) {
+      for (const side of ['A', 'B'] as Side[]) {
+        const seg = f.segments[Math.floor(rng.next() * f.segments.length)];
+        const off = (side === 'A' ? -1 : 1) * rng.range(1.4, 3.2);
+        const dx = seg.b[0] - seg.a[0], dy = seg.b[1] - seg.a[1];
+        const len = Math.hypot(dx, dy) || 1;
+        const nx = -dy / len, ny = dx / len;
+        const cx = (seg.a[0] + seg.b[0]) / 2 + nx * off + rng.range(-0.4, 0.4);
+        const cy = (seg.a[1] + seg.b[1]) / 2 + ny * off + rng.range(-0.4, 0.4);
+        const type = rng.pick(types);
+        const strength = Math.round(rng.range(6000, 18000) * (type === 'armor' ? 1.2 : type === 'artillery' ? 0.5 : 1));
+        const country = side === 'A' ? factions[0].countries[0] : factions[1].countries[0];
+        divisions.push({
+          id: nid('d'),
+          name: `${side === 'A' ? 'A' : 'B'}-${divisions.length + 1}`,
+          side,
+          country,
+          x: cx, y: cy, tx: cx, ty: cy,
+          strength,
+          maxStrength: strength,
+          frontId: f.id,
+          type,
+        });
+      }
     }
   }
 
@@ -448,11 +613,71 @@ export function createInitialState(seed = 2027): GameState {
     casualtiesByCode: {},
     day: 1,
     scored: { A: 0, B: 0 },
+    scenarioId: sc.id,
+    scenarioName: sc.name,
+    scenarioYear: sc.year,
+    era: sc.era,
+    cities,
+    rail,
+    divisions,
+    peaceful: !!sc.peaceful,
+    maxPerSide: sc.maxPerSide ?? 3000,
+    battleScale: sc.battleScale ?? 1,
+    startDate: `${sc.year}-05-14`,
   };
-  // headlines
-  pushNews(state, 'alert', '🔴 ВОЕННЫЙ КРИЗИС: коалиция «Атлас» и Союз «Меридиан» перешли к открытому конфликту. Фронты активны на 12 направлениях.');
+  pushNews(
+    state,
+    'alert',
+    sc.peaceful
+      ? `🕊 МИР: ${sc.date} — стороны ещё не вступили в войну. Нажмите «Начать войну» и выберите, кто атакует первым.`
+      : `🔴 ${sc.date}: ${sc.name}. ${sc.subtitle}. Фронты активны на ${fronts.length} направлениях.`
+  );
   return state;
 }
+
+/** Start the war in a peaceful scenario: pick the aggressor and the fronts. */
+export function startWar(state: GameState, aggressor: Side, frontIds: string[]) {
+  state.peaceful = false;
+  const rng = new RNG(state.seed ^ 0x9e37);
+  for (const f of state.fronts) {
+    const chosen = frontIds.length === 0 || frontIds.includes(f.id);
+    for (const seg of f.segments) seg.active = chosen;
+    if (chosen) {
+      f.intensity = rng.range(0.5, 0.9);
+      f.startedHours = state.hours;
+      const def = FRONT_DEFS.find((d) => d.id === f.id);
+      if (def) spawnBattle(state, f, rng);
+    } else {
+      f.intensity = 0.02;
+    }
+  }
+  const name = aggressor === 'A' ? state.factions[0].short : state.factions[1].short;
+  pushNews(state, 'alert', `⚔️ ${name} начинает наступление. Война объявлена.`, undefined, undefined);
+}
+
+/** Era-aware presentation data: how many men we draw, how wide the field is, terrain kind. */
+export function battlePresentation(sc: Scenario, forces: { A: number; B: number }) {
+  const total = forces.A + forces.B;
+  const perSide = Math.max(forces.A, forces.B);
+  const displayCount = battleDisplayCount(sc, perSide) * 2;
+  const width = battlefieldWidth(displayCount);
+  const kinds = ERA_TERRAIN[sc.era] ?? ['open'];
+  const terrainKind = kinds[Math.floor(Math.random() * kinds.length)];
+  return { era: sc.era, displayCount, fieldWidth: width, terrainKind };
+}
+
+/** Which landscape features a 3D battle of this era can show. */
+export const ERA_TERRAIN: Record<Era, Battle['terrainKind'][]> = {
+  napoleonic: ['open', 'hills', 'river'],
+  crimea: ['hills', 'open', 'river'],
+  acw: ['forest', 'open', 'river'],
+  rusjap: ['hills', 'forest', 'open'],
+  ww1: ['open', 'marsh', 'hills', 'forest'],
+  interwar: ['open', 'hills', 'forest'],
+  ww2: ['bocage', 'forest', 'open', 'urban', 'river', 'steppe'],
+  cold: ['open', 'steppe', 'hills', 'forest'],
+  modern: ['urban', 'open', 'steppe', 'hills'],
+};
 
 export function sampleLine(line: [number, number][], t: number): [number, number] {
   const segs: number[] = [];
@@ -518,7 +743,48 @@ export function simStep(state: GameState, dtHours: number) {
   state.hours += dtHours;
   state.day = Math.floor(state.hours / 24) + 1;
 
+  /* ---------- divisions creep toward the front and lose strength ---------- */
+  for (const d of state.divisions) {
+    const target = state.fronts.find((f) => f.id === d.frontId);
+    if (target) {
+      const mid = target.segments[Math.floor(target.segments.length / 2)];
+      if (mid) {
+        const mx = (mid.a[0] + mid.b[0]) / 2, my = (mid.a[1] + mid.b[1]) / 2;
+        d.tx = mx + (d.x - mx) * 0.7;
+        d.ty = my + (d.y - my) * 0.7;
+      }
+    }
+    d.x += (d.tx - d.x) * 0.02 * dtHours;
+    d.y += (d.ty - d.y) * 0.02 * dtHours;
+    if (!state.peaceful && target && target.intensity > 0.35) {
+      d.strength = Math.max(200, d.strength - Math.round(d.strength * 0.0004 * dtHours * rng.range(0.5, 1.6)));
+    }
+  }
+
+  /* ---------- cities change hands with the front line ---------- */
+  for (const c of state.cities) {
+    // find nearest front segment and use its push
+    let best: FrontSegment | null = null, bestD = Infinity;
+    const [cx, cy] = geoToPct(c.at[0], c.at[1]);
+    for (const f of state.fronts) {
+      for (const seg of f.segments) {
+        const sx = (seg.a[0] + seg.b[0]) / 2, sy = (seg.a[1] + seg.b[1]) / 2;
+        const dd = Math.hypot(sx - cx, sy - cy);
+        if (dd < bestD) { bestD = dd; best = seg; }
+      }
+    }
+    if (best && bestD < 6) {
+      c.control = clamp(c.control + (best.push - 0.1) * 0.06 * dtHours + rng.range(-0.01, 0.01), 0, 1);
+      c.owner = c.control > 0.5 ? 'A' : 'B';
+    }
+  }
+
+  for (const r of state.rail) {
+    r.control = clamp(r.control + rng.range(-0.02, 0.02) * dtHours, 0, 1);
+  }
+
   for (const front of state.fronts) {
+    if (state.peaceful) break;
     // intensity drifts
     front.intensity = clamp(front.intensity + rng.range(-0.03, 0.03), 0.15, 1);
 
@@ -607,14 +873,25 @@ export function simStep(state: GameState, dtHours: number) {
   }
 }
 
-export function spawnBattle(state: GameState, front: Front, rng: RNG) {
-  const def = FRONT_DEFS.find((d) => d.id === front.id)!;
-  const bd = rng.pick(def.battles);
-  const side = rng.next() < 0.5 ? 'A' : 'B';
-  const attacker = side === 'A' ? def.sides[0] : def.sides[1];
-  const defender = side === 'A' ? def.sides[1] : def.sides[0];
-  const forces = { A: Math.round(rng.range(9000, 30000)), B: Math.round(rng.range(9000, 30000)) };
-  const attackerIsA = rng.next() < 0.5;
+export function spawnBattle(state: GameState, front: Front, rng: RNG, attackerSide?: Side) {
+  const def = FRONT_DEFS.find((d) => d.id === front.id);
+  const sc = scenarioById(state.scenarioId);
+  const sdef = sc.fronts.find((f) => f.id === front.id);
+  const pool = def?.battles ?? sdef?.battles ?? [{ name: front.frontLine, at: [45, 30] as [number, number], w: 1 }];
+  const sides = def?.sides ?? sdef?.sides ?? front.countries;
+  const bd = rng.pick(pool);
+  const side: Side = attackerSide ?? (rng.next() < 0.5 ? 'A' : 'B');
+  const attacker = side === 'A' ? sides[0] : sides[1];
+  const defender = side === 'A' ? sides[1] : sides[0];
+  const scale = state.battleScale || 1;
+  // varied battle sizes: from skirmishes (~3k) to huge set-pieces (~120k)
+  const sizeRoll = rng.next();
+  const base = sizeRoll < 0.3 ? rng.range(1500, 6000) : sizeRoll < 0.75 ? rng.range(6000, 24000) : rng.range(24000, 60000);
+  const forces = {
+    A: Math.round(base * scale * (bd.w ?? 1) * rng.range(0.8, 1.2)),
+    B: Math.round(base * scale * (bd.w ?? 1) * rng.range(0.8, 1.2)),
+  };
+  const attackerIsA = side === 'A';
   const outcome = computeOutcomeCharacter(forces, rng);
   const battle: Battle = {
     id: nid('b'),
@@ -622,8 +899,8 @@ export function spawnBattle(state: GameState, front: Front, rng: RNG) {
     frontId: front.id,
     frontName: front.name,
     sectorName: front.frontLine,
-    attackers: attackerIsA ? def.sides[0] : def.sides[1],
-    defenders: attackerIsA ? def.sides[1] : def.sides[0],
+    attackers: attacker,
+    defenders: defender,
     attackerSide: attackerIsA ? 'A' : 'B',
     forces,
     expectedLoss: {

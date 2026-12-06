@@ -1,5 +1,6 @@
 import {
   GameState, Front, Battle, Side, FACTION_BLUE, FACTION_RED, FRONT_DEFS,
+  CityState, Division,
 } from './data/game';
 import { COUNTRY_BY_CODE, country } from './data/world';
 import { GEO_COUNTRIES } from './data/geo';
@@ -393,7 +394,10 @@ export class StrategyMap {
     ctx.translate(-this.view.x, -this.view.y);
     this.drawGrid(ctx, scale);
     this.drawCountries(ctx, scale);
+    this.drawRailways(ctx, scale);
     this.drawFronts(ctx, scale);
+    this.drawCities(ctx, scale);
+    this.drawDivisions(ctx, scale);
     this.drawBattles(ctx, scale);
     ctx.restore();
     this.drawScreenLabels(ctx);
@@ -622,6 +626,126 @@ export class StrategyMap {
       }
       this.hitFront.push({ type: 'front', id: f.id, x: cx / Math.max(1, pts.length), y: cy / Math.max(1, pts.length), r: 30 });
     }
+  }
+
+  /** Rail corridors between cities, drawn as dashed steel-blue lines. */
+  drawRailways(ctx: CanvasRenderingContext2D, scale: number) {
+    const px = 1 / scale;
+    const t = this.time;
+    ctx.save();
+    for (const r of this.state.rail) {
+      const [x1, y1] = proj(r.a[1], r.a[0]);
+      const [x2, y2] = proj(r.b[1], r.b[0]);
+      ctx.strokeStyle = 'rgba(120,150,170,0.34)';
+      ctx.lineWidth = 1.1 * px;
+      ctx.setLineDash([3 * px, 3 * px]);
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // control marker: a small diamond sliding along the line
+      const u = clamp(r.control + Math.sin(t * 0.6 + x1) * 0.03, 0, 1);
+      const mx = lerp(x1, x2, u), my = lerp(y1, y2, u);
+      ctx.fillStyle = u >= 0.5 ? 'rgba(120,190,255,0.55)' : 'rgba(255,160,110,0.55)';
+      ctx.beginPath();
+      ctx.arc(mx, my, 1.6 * px, 0, TAU);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  /** Cities with population tiers, flags of the controlling side. */
+  drawCities(ctx: CanvasRenderingContext2D, scale: number) {
+    const px = 1 / scale;
+    const zoomFac = clamp(Math.sqrt(this.view.zoom) * 0.6, 0.5, 1.4);
+    ctx.save();
+    for (const c of this.state.cities) {
+      const [x, y] = proj(c.at[1], c.at[0]);
+      const r = (c.level === 3 ? 4.2 : c.level === 2 ? 3 : 2.1) * px * zoomFac;
+      const col = c.owner === 'A' ? 'rgba(130,190,255,0.95)' : 'rgba(255,170,120,0.95)';
+      // outer ring
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 0.9 * px;
+      ctx.beginPath();
+      ctx.arc(x, y, r * 1.55, 0, TAU);
+      ctx.stroke();
+      // core
+      ctx.fillStyle = 'rgba(8,14,20,0.9)';
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, TAU);
+      ctx.fill();
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(x, y, r * 0.45, 0, TAU);
+      ctx.fill();
+      if (c.level >= 2 && this.view.zoom > 2.1) {
+        const [sx, sy] = this.mapToScreen(x, y);
+        if (sx > -40 && sy > -20 && sx < this.canvas.clientWidth + 40 && sy < this.canvas.clientHeight + 20) {
+          ctx.save();
+          ctx.textAlign = 'center';
+          ctx.font = `600 8px "Inter Tight", system-ui, sans-serif`;
+          ctx.fillStyle = 'rgba(190,215,235,0.8)';
+          ctx.fillText(c.name.toUpperCase(), sx + 2, sy - r - 8);
+          ctx.restore();
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  /** Division counters — NATO-style boxes with strength bars. */
+  drawDivisions(ctx: CanvasRenderingContext2D, scale: number) {
+    if (this.view.zoom < 1.9) return;
+    const px = 1 / scale;
+    const zoomFac = clamp(Math.sqrt(this.view.zoom) * 0.5, 0.55, 1.2);
+    ctx.save();
+    for (const d of this.state.divisions) {
+      const [x, y] = proj(d.y, d.x);
+      const [sx, sy] = this.mapToScreen(x, y);
+      if (sx < -30 || sy < -20 || sx > this.canvas.clientWidth + 30 || sy > this.canvas.clientHeight + 20) continue;
+      const w = 8 * zoomFac, h = 5.2 * zoomFac;
+      const col = d.side === 'A' ? 'rgba(140,195,255,1)' : 'rgba(255,175,120,1)';
+      ctx.fillStyle = 'rgba(8,14,20,0.78)';
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 0.9 * px * 2;
+      ctx.beginPath();
+      ctx.rect(sx - w / 2, sy - h / 2, w, h);
+      ctx.fill();
+      ctx.stroke();
+      // unit type symbol
+      ctx.strokeStyle = col;
+      if (d.type === 'armor') {
+        ctx.beginPath();
+        ctx.ellipse(sx, sy, w * 0.26, h * 0.26, 0, 0, TAU);
+        ctx.stroke();
+      } else if (d.type === 'artillery') {
+        ctx.beginPath();
+        ctx.arc(sx, sy, h * 0.2, 0, TAU);
+        ctx.fillStyle = col;
+        ctx.fill();
+      } else if (d.type === 'motorized') {
+        ctx.beginPath();
+        ctx.moveTo(sx - w * 0.26, sy + h * 0.18);
+        ctx.lineTo(sx, sy - h * 0.2);
+        ctx.lineTo(sx + w * 0.26, sy + h * 0.18);
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(sx - w * 0.3, sy - h * 0.2);
+        ctx.lineTo(sx + w * 0.3, sy + h * 0.2);
+        ctx.moveTo(sx + w * 0.3, sy - h * 0.2);
+        ctx.lineTo(sx - w * 0.3, sy + h * 0.2);
+        ctx.stroke();
+      }
+      // strength bar
+      const frac = clamp(d.strength / d.maxStrength, 0, 1);
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillRect(sx - w / 2, sy + h / 2 + 1.2 * px * 2, w, 1.4 * px * 2);
+      ctx.fillStyle = frac > 0.6 ? 'rgba(130,220,140,0.9)' : frac > 0.3 ? 'rgba(240,200,110,0.9)' : 'rgba(240,110,90,0.9)';
+      ctx.fillRect(sx - w / 2, sy + h / 2 + 1.2 * px * 2, w * frac, 1.4 * px * 2);
+    }
+    ctx.restore();
   }
 
   drawBattles(ctx: CanvasRenderingContext2D, scale: number) {
