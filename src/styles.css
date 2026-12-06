@@ -636,12 +636,32 @@ kbd {
 
 /* ================= v2.0 — scenarios, peace ribbon, map divisions ================= */
 .tbtn--scenario {
-  max-width: 240px;
+  max-width: 210px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   border-color: rgba(255, 196, 120, 0.35);
   color: #ffd9a4;
+  border: 1px solid rgba(255, 196, 120, 0.35);
+  border-radius: 4px;
+  padding: 7px 10px;
+  background: rgba(0, 0, 0, 0.35);
+}
+.tbtn--wide { white-space: nowrap; }
+/* the top bar gets crowded on 1366px screens — compress the stat blocks first */
+@media (max-width: 1500px) {
+  .top-stat { padding: 4px 11px; }
+  .brand-block { padding-right: 14px; margin-right: 6px; }
+  .brand-sub { display: none; }
+  .tbtn--wide { display: none; }
+  .tbtn--scenario { max-width: 190px; }
+}
+@media (min-width: 1501px) and (max-width: 1780px) {
+  .tbtn--wide { display: none; }
+  .tbtn--scenario { max-width: 250px; }
+}
+@media (max-width: 1200px) {
+  .top-stat--score { display: none; }
 }
 .tbtn--scenario b { font-weight: 700; letter-spacing: 0.02em; }
 
@@ -787,3 +807,5 @@ kbd {
 .ed-chip--rail { border-color: rgba(160, 210, 180, 0.45); color: #c8ecd8; }
 .ed-chip--draft { border-style: dashed; }
 .ed-chip--empty { color: #6f8b9d; }
+.chip-mode { font: 700 8px 'Inter Tight', system-ui, sans-serif; letter-spacing: 0.12em; color: #9fe3bd; font-style: normal; padding-left: 4px; }
+.chip-mode.is-war { color: #ff9f6a; }
